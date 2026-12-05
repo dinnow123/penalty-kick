@@ -15,7 +15,7 @@ from pk.analysis import (ALPHA, COMPARE_PAIRS, EXPLOITED, GUESS_LEVEL, HIT_NAMES
                          group_summary, hit_rate, lz_change, moved, pooled_premise, readable, reinforcement,
                          verdict_text)
 from pk.codec import code_length, find_codes, unreadable_lines                               # noqa: E402
-from pk.dataset import load_dataset                                                          # noqa: E402
+from pk.dataset import load_dataset, read_pilot_ids                                          # noqa: E402
 from pk.kickers import make_kicker                                                           # noqa: E402
 from pk.metrics import (FAMILY, NULL_FILE, binom_pmf, critical_count, family_null,           # noqa: E402
                         family_reference, family_test, family_thresholds, load_null_cells, lz76,
@@ -380,6 +380,43 @@ def test_consent_rules(tmp_path, sessions):
     assert load_dataset(files["trials"]).sessions == []
 
 
+def test_pilot_records_are_kept_apart(tmp_path, sessions):
+    """시험 운영 기록(설계를 아는 사람이 해 본 것)은 어떤 옵션으로도 참여자 분석에 들어가지 않고 따로 담긴다."""
+    friend, me, me_dev, me_declined = sessions
+    me_dev = Session(me_dev.pid, me_dev.trials, "sim", dev=True, n_per_quarter=150)
+    metas = [meta_for(friend), meta_for(me), meta_for(me_dev, dev=1), meta_for(me_declined, reconsent=0)]
+    files = write_files(tmp_path, [friend, me, me_dev, me_declined], metas)
+    mine = [me.pid.lower(), " %s " % me_dev.pid, me_declined.pid, "ZZZZ2222"]
+    for options in ({}, {"include_dev": True, "include_incomplete": True}):
+        data = load_dataset(files["trials"], files["sessions"], pilot=mine, **options)
+        assert [s.pid for s in data.sessions] == [friend.pid]                  # 참여자는 친구 한 명뿐
+        assert [s.pid for s in data.pilots] == [me.pid, me_dev.pid]            # 개발 모드로 한 것도 시험 운영으로 따로 담긴다
+        assert data.pilots[0].meta["q_how"] == "그냥 느낌대로 찼어요" and data.pilots[1].dev
+        log = {e["pid"]: e for e in data.log}
+        assert log[me.pid]["pilot"] and not log[me.pid]["included"] and "시험 운영" in log[me.pid]["reason"]
+        assert "개발 모드" in log[me_dev.pid]["reason"]
+        assert [e["pid"] for e in data.pilot_log] == [me.pid, me_dev.pid]
+        # '동의 안 함'은 시험 운영이라도 분석하지 않는다
+        assert [e["pid"] for e in data.excluded] == [me_declined.pid] and "동의하지 않음" in log[me_declined.pid]["reason"]
+        assert data.pilot_missing == ["ZZZZ2222"]
+    # 목록을 주지 않으면 예전과 같다(같은 기록이 참여자로 들어간다). 그래서 목록을 저장소에 적어 둔다
+    assert [s.pid for s in load_dataset(files["trials"], files["sessions"]).sessions] == [friend.pid, me.pid]
+    # 결과 코드로만 온 기록도 같은 규칙
+    codes = write_files(tmp_path, [], codes=[code_from_session(friend), code_from_session(me)], name="c")
+    data = load_dataset(codes=codes["codes"], pilot=[me.pid])
+    assert [s.pid for s in data.sessions] == [friend.pid] and [s.pid for s in data.pilots] == [me.pid]
+
+
+def test_pilot_id_list(tmp_path):
+    path = tmp_path / "pilot.txt"
+    path.write_text("# 설명\n\nABCD2345  # 첫 점검\nwxyz6789, ABCD2345\n엉뚱한말 12345678\n", encoding="utf-8")
+    assert read_pilot_ids(str(path)) == (["ABCD2345", "WXYZ6789"], ["엉뚱한말", "12345678"])
+    # 저장소에 적어 둔 목록은 모두 참여자 ID 모양이어야 한다
+    stored = os.path.join(os.path.dirname(__file__), "..", "analysis", "pilot_ids.txt")
+    ids, bad = read_pilot_ids(stored)
+    assert ids and bad == []
+
+
 def test_code_overrides_when_consent_was_declined_there(tmp_path, sessions):
     s = sessions[0]
     no_data = code_from_session(s, reconsent=False, include_data=False)
@@ -541,11 +578,65 @@ def test_cli_end_to_end(tmp_path, sessions, capsys):
     assert analyze.main(["--trials"] + files["trials"] + ["--out", out, "--no-figures"]) == 1   # 동의 확인 불가
 
 
+def test_cli_keeps_pilot_records_out_of_the_participant_tables(tmp_path, sessions, capsys):
+    import analyze
+    friend_a, friend_b, me = sessions[:3]
+    files = write_files(tmp_path, [friend_a, friend_b, me], [meta_for(s) for s in (friend_a, friend_b, me)],
+                        [code_from_session(me)])
+    pilot = tmp_path / "pilot.txt"
+    pilot.write_text("%s  # 내가 해 본 것\n" % me.pid, encoding="utf-8")
+    out = str(tmp_path / "out")
+    args = ["--trials"] + files["trials"] + ["--sessions"] + files["sessions"] + ["--codes"] + files["codes"] + [
+        "--out", out, "--shuffles", "10", "--no-figures"]
+    assert analyze.main(args + ["--pilot-file", str(pilot), "--include-dev", "--include-incomplete"]) == 0
+    printed = capsys.readouterr().out
+    assert "분석 2명" in printed and "시험 운영 1건" in printed and "따로 %s" % me.pid in printed
+    assert "pilot_quarters.csv" in os.listdir(out)
+    for name in ("summary.csv", "quarters.csv", "blocks.csv", "comparisons.csv", "premise.csv"):
+        with open(os.path.join(out, name), encoding="utf-8-sig") as f:
+            text = f.read()
+        assert me.pid not in text and friend_a.pid in text, name
+    with open(os.path.join(out, "premise.csv"), encoding="utf-8-sig") as f:
+        assert "전체(2명 합침)" in f.read()                     # 전체 통계도 친구 두 명만으로
+    with open(os.path.join(out, "pilot_quarters.csv"), encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.reader(f))
+    assert len(rows) == 5 and {r[0] for r in rows[1:]} == {me.pid}
+    with open(os.path.join(out, "report.md"), encoding="utf-8") as f:
+        report = f.read()
+    assert "분석한 참여자: 2명 (제외 0건). 시험 운영 기록 1건은 참여자 분석에 넣지 않고 8절에 따로 적었다" in report
+    before, after = report.split("## 8. 시험 운영 기록 (참여자 분석에 넣지 않음)")
+    assert "### 시험 운영 %s" % me.pid in after and "### 참여자" not in after
+    assert "### 참여자 %s" % friend_a.pid in before and "### 참여자 %s" % me.pid not in before
+    assert before.count(me.pid) == 1 and "따로(시험 운영)" in before          # 자료 목록에 한 번만 나온다
+    assert "%%" not in report and "%s" not in report and "%d" not in report
+    # --pilot으로 주어도 같다
+    assert analyze.main(args + ["--pilot", me.pid.lower()]) == 0
+    assert "분석 2명" in capsys.readouterr().out
+    # 시험 운영 기록만 있어도 따로 정리한 보고서가 나온다
+    alone = str(tmp_path / "alone")
+    only_me = write_files(tmp_path, [me], [meta_for(me)], name="me")
+    assert analyze.main(["--trials"] + only_me["trials"] + ["--sessions"] + only_me["sessions"] + [
+        "--out", alone, "--shuffles", "10", "--no-figures", "--pilot", me.pid]) == 0
+    assert "분석할 참여자 기록은 아직 없습니다" in capsys.readouterr().out
+    with open(os.path.join(alone, "report.md"), encoding="utf-8") as f:
+        report = f.read()
+    assert "분석할 참여자 기록이 아직 없다." in report and "### 시험 운영 %s" % me.pid in report and "## 2. 전체 요약" not in report
+    with open(os.path.join(alone, "summary.csv"), encoding="utf-8-sig", newline="") as f:
+        assert len(list(csv.reader(f))) == 1                    # 머리글만
+    # 목록 파일에 참여자 ID 모양이 아닌 것이 있으면 멈춘다(잘못 적어서 내 기록이 참여자로 들어가는 일이 없게)
+    pilot.write_text("내기록\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        analyze.main(args + ["--pilot-file", str(pilot)])
+    with pytest.raises(SystemExit):
+        analyze.main(args + ["--pilot", "내기록"])
+
+
 def test_figures_are_written(tmp_path, results):
     pytest.importorskip("matplotlib")
     from pk.figures import group_figure, participant_page
     path = participant_page(results[0], str(tmp_path / "p.png"))
     assert os.path.getsize(path) > 50_000
+    assert os.path.getsize(participant_page(results[1], str(tmp_path / "pilot.png"), heading="시험 운영")) > 50_000
     assert os.path.getsize(group_figure(results, str(tmp_path / "g.png"))) > 20_000
 
 

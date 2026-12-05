@@ -13,7 +13,7 @@ import unicodedata
 
 from .analysis import (ALPHA, COMPARE_PAIRS, HIT_NAMES, LEVEL_TEXT, LOGGED, MAIN, PREMISE, QUARTER_KEEPER,
                        QUARTER_NAMES, contingency_baseline, hit_rate, lz_change)
-from .engine import PREDICTOR_WINDOW
+from .engine import PREDICTOR_WINDOW, TRIALS_PER_QUARTER
 from .metrics import critical_count, detectable_difference, family_thresholds
 
 SOURCE_NAMES = {"csv": "시트 기록", "code": "결과 코드에서 복원", "sim": "가짜 키커"}
@@ -459,27 +459,31 @@ def baseline_text(n_per_quarter, n_sessions):
             "'읽고' 뛰었다. 다만 그 판의 선방률은 %s로, 찍은 판과 다르지 않았다." % (base["n_sessions"], ", ".join(parts), saves))
 
 
-def build_report(results, dataset, group, inputs, figures=None, baseline_sessions=200):
+def build_report(results, dataset, group, inputs, figures=None, baseline_sessions=200, pilots=()):
     """report.md의 내용을 만든다. figures: {참여자 ID: 그림 파일 이름}.
 
     baseline_sessions는 '수반성의 강도'의 기준(버릇 없는 가짜 키커)을 만들 때 돌릴 세션 수.
+    pilots는 시험 운영 기록의 분석 결과다. 참여자 표와 전체 통계에는 넣지 않고 맨 끝에 따로 적는다.
     """
     figures = figures or {}
+    pilots = list(pilots)
     quarters = (1, 2, 3, 4)
-    pairs = ((1, 2), (1, 3), (3, 4), (1, 4))
-    full = [r for r in results if all(q in r["quarters"] for q in quarters)]
-    n = results[0]["n_per_quarter"] if results else 150
-    crit, crit_strict = critical_count(n), critical_count(n, 0.01)
+    base = results or pilots                     # 참여자가 아직 없으면 '읽는 법'의 숫자는 시험 운영 기록의 판수로 적는다
+    full = [r for r in base if all(q in r["quarters"] for q in quarters)]
+    n = base[0]["n_per_quarter"] if base else 150
+    crit = critical_count(n)
     lz_limit = lz_change(full[0], 1, 2)["limit"] if full else None
-    null_size = next((e["read_test"]["n_ref"] for r in results for e in r["quarters"].values() if e["n"] == n), 0)
-    lz_mean = next((e["lz"]["ref_mean"] for r in results for e in r["quarters"].values() if e["n"] == n), None)
-    limits = family_thresholds(n, ALPHA, results[0].get("n_read_ref") if results else None)
+    null_size = next((e["read_test"]["n_ref"] for r in base for e in r["quarters"].values() if e["n"] == n), 0)
+    lz_mean = next((e["lz"]["ref_mean"] for r in base for e in r["quarters"].values() if e["n"] == n), None)
+    limits = family_thresholds(n, ALPHA, base[0].get("n_read_ref") if base else None)
     out = ["# 승부차기 실습 분석 결과\n"]
     out.append("- 만든 때: %s" % datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
     for label, paths in inputs:
         if paths:
             out.append("- %s: %s" % (label, ", ".join(os.path.basename(p) for p in paths)))
-    out.append("- 분석한 참여자: %d명 (제외 %d건)\n" % (len(results), len(dataset.excluded)))
+    out.append("- 분석한 참여자: %d명 (제외 %d건)%s\n"
+               % (len(results), len(dataset.excluded),
+                  ". 시험 운영 기록 %d건은 참여자 분석에 넣지 않고 8절에 따로 적었다" % len(pilots) if pilots else ""))
 
     out.append("## 읽는 법\n")
     out.append("- 적중률은 예측기가 그 판의 슛 방향을 미리 맞힌 비율이다. 50%면 전혀 읽히지 않은 것이고, 높을수록 선택에 읽히는 버릇이 있다는 뜻이다.")
@@ -535,12 +539,78 @@ def build_report(results, dataset, group, inputs, figures=None, baseline_session
         rows.append([e["pid"], "있음" if e["in_sheet"] else "–", "있음" if e["in_code"] else "–",
                      SOURCE_NAMES.get(e["source"], "–"), e["n_trials"],
                      {True: "동의", False: "동의 안 함", None: "기록 없음"}[e["consent"]],
-                     cross, "포함" if e["included"] else "제외", e["reason"]])
+                     cross, "포함" if e["included"] else ("따로(시험 운영)" if e.get("pilot") else "제외"), e["reason"]])
     out.append(md_table(["참여자", "시트 기록", "결과 코드", "분석에 쓴 자료", "판수", "재동의", "시트↔코드 대조", "분석", "비고"], rows))
     for problem in dataset.problems:
         out.append("- 주의: %s" % problem)
-    if dataset.problems:
+    if dataset.pilot_missing:
+        out.append("- 시험 운영으로 적어 둔 ID 가운데 이번 자료에 없는 것: %s" % ", ".join(dataset.pilot_missing))
+    if dataset.problems or dataset.pilot_missing:
         out.append("")
+
+    if results:
+        _participant_sections(out, results, group, figures, n, baseline_sessions)
+    else:
+        out.append("## 2~7. 참여자 분석\n")
+        out.append("분석할 참여자 기록이 아직 없다.\n")
+    if pilots:
+        _pilot_section(out, pilots, figures)
+    return "\n".join(out)
+
+
+def _person_block(out, r, figures, heading):
+    """한 사람의 기록(학습 일지용): 자료, 질문 답변, 자동 판정, 쿼터별 지표 표."""
+    out.append("### %s %s\n" % (heading, r["pid"]))
+    qd = r["quarters"]
+    out.append("- 자료: %s, %d판%s" % (SOURCE_NAMES.get(r["source"], r["source"]), sum(e["n"] for e in qd.values()),
+                                   "" if r["complete"] else " (일부만 있음)"))
+    if r["pid"] in figures:
+        out.append("- 그림: %s" % figures[r["pid"]])
+    ans = answers_text(r["meta"], limit=None)
+    if ans:
+        out.append("- 질문 답변 — %s" % ans)
+    text = premise_text(r)
+    if text:
+        out.append("- %s" % text)
+    text = exploit_text(r)
+    if text:
+        out.append("- 골키퍼를 파고든 경우: %s" % text)
+    text = levels_text(r)
+    if text:
+        out.append("- 골키퍼가 쓴 문맥(수반성의 강도의 내역): %s" % text)
+    if r.get("notes"):
+        out.append("- 자동 판정(참고용):")
+        out.extend("  - %s" % note for note in r["notes"])
+    out.append("- 기록 검증: %s\n" % integrity_text(r))
+    rows, qs = table_rows(r)
+    rows = [["골키퍼"] + [QUARTER_KEEPER.get(q, "") for q in qs]] + rows
+    out.append(md_table(["쿼터별 지표"] + ["%d쿼터 %s" % (q, QUARTER_NAMES.get(q, "")) for q in qs], rows))
+
+
+def _pilot_section(out, pilots, figures):
+    """시험 운영 기록: 참여자 표와 전체 통계에 넣지 않고 따로 적는다."""
+    out.append("## 8. 시험 운영 기록 (참여자 분석에 넣지 않음)\n")
+    out.append("이 실습을 만든 사람이 직접 해 본 기록이다. 골키퍼가 지난 선택에서 패턴을 읽는다는 것과 쿼터마다 골키퍼가 달라진다는 것을 "
+               "알고 찼으므로 참여자의 결과로 볼 수 없다. 그래서 2~7절의 표와 전체 통계, CSV 표(summary.csv 등)에는 들어 있지 않고, "
+               "절차와 기록이 제대로 돌아가는지 확인하는 용도로만 여기에 따로 적는다.\n")
+    for r in pilots:
+        short = r["n_per_quarter"] < TRIALS_PER_QUARTER
+        if r.get("dev") or short:
+            out.append("- %s: %s%s. 지표의 값에는 뜻을 두기 어렵다(기록이 제대로 남았는지만 본다)."
+                       % (r["pid"], "개발 모드 기록" if r.get("dev") else "짧은 기록",
+                          ", 쿼터당 %d판" % r["n_per_quarter"] if short else ""))
+    out.append("")
+    for r in pilots:
+        _person_block(out, r, figures, "시험 운영")
+
+
+def _participant_sections(out, results, group, figures, n, baseline_sessions):
+    """2~7절: 참여자 분석. 시험 운영 기록은 여기에 들어오지 않는다."""
+    quarters = (1, 2, 3, 4)
+    pairs = ((1, 2), (1, 3), (3, 4), (1, 4))
+    full = [r for r in results if all(q in r["quarters"] for q in quarters)]
+    crit, crit_strict = critical_count(n), critical_count(n, 0.01)
+    lz_limit = lz_change(full[0], 1, 2)["limit"] if full else None
 
     def matrix(title, specs, note=""):
         header = ["참여자"]
@@ -770,29 +840,4 @@ def build_report(results, dataset, group, inputs, figures=None, baseline_session
 
     out.append("## 7. 참여자별 기록 (학습 일지용)\n")
     for r in results:
-        out.append("### 참여자 %s\n" % r["pid"])
-        qd = r["quarters"]
-        out.append("- 자료: %s, %d판%s" % (SOURCE_NAMES.get(r["source"], r["source"]), sum(e["n"] for e in qd.values()),
-                                       "" if r["complete"] else " (일부만 있음)"))
-        if r["pid"] in figures:
-            out.append("- 그림: %s" % figures[r["pid"]])
-        ans = answers_text(r["meta"], limit=None)
-        if ans:
-            out.append("- 질문 답변 — %s" % ans)
-        text = premise_text(r)
-        if text:
-            out.append("- %s" % text)
-        text = exploit_text(r)
-        if text:
-            out.append("- 골키퍼를 파고든 경우: %s" % text)
-        text = levels_text(r)
-        if text:
-            out.append("- 골키퍼가 쓴 문맥(수반성의 강도의 내역): %s" % text)
-        if r.get("notes"):
-            out.append("- 자동 판정(참고용):")
-            out.extend("  - %s" % note for note in r["notes"])
-        out.append("- 기록 검증: %s\n" % integrity_text(r))
-        rows, qs = table_rows(r)
-        rows = [["골키퍼"] + [QUARTER_KEEPER.get(q, "") for q in qs]] + rows
-        out.append(md_table(["쿼터별 지표"] + ["%d쿼터 %s" % (q, QUARTER_NAMES.get(q, "")) for q in qs], rows))
-    return "\n".join(out)
+        _person_block(out, r, figures, "참여자")

@@ -4,10 +4,12 @@
     - 실습 설명을 들은 뒤 자료 사용에 동의하지 않은 사람의 기록은 어떤 경우에도 분석하지 않는다.
     - 재동의 기록이 아예 없는 기록(끝까지 하지 않은 경우 등)은 기본으로 빼고, 본인 시험용으로만 넣을 수 있다.
     - 개발 모드(?dev=1) 기록은 기본으로 뺀다.
+    - 시험 운영 기록(이 실습을 만든 사람처럼 설계를 아는 사람이 해 본 것)은 어떤 옵션으로도 참여자 분석에 넣지 않고
+      따로 모아 둔다(Dataset.pilots). 어느 기록이 시험 운영인지는 참여자 ID 목록으로 알려 준다.
     - 같은 사람의 기록이 시트와 결과 코드 양쪽에 있으면 서로 맞는지 대조한다.
 """
 
-from .codec import find_codes, unreadable_lines
+from .codec import find_codes, is_valid_pid, unreadable_lines
 from .records import read_sessions_csv, read_trials_csv, session_from_code
 
 YES = ("1", "TRUE", "Y", "YES", "예")
@@ -27,9 +29,14 @@ def _flag(value):
         return None
 
 
+PILOT_REASON = "시험 운영 기록(설계를 아는 사람). 참여자 분석에 넣지 않고 따로 표시"
+
+
 class Dataset:
     def __init__(self):
-        self.sessions = []      # 분석할 세션
+        self.sessions = []      # 분석할 세션(참여자)
+        self.pilots = []        # 시험 운영 기록. 참여자 분석에 넣지 않고 따로 본다
+        self.pilot_missing = []  # 시험 운영으로 적어 두었지만 이번 자료에 없는 ID
         self.log = []           # 참여자별 포함/제외 기록
         self.problems = []      # 풀지 못한 코드 등
 
@@ -39,7 +46,28 @@ class Dataset:
 
     @property
     def excluded(self):
-        return [e for e in self.log if not e["included"]]
+        return [e for e in self.log if not e["included"] and not e["pilot"]]
+
+    @property
+    def pilot_log(self):
+        return [e for e in self.log if e["pilot"]]
+
+
+def read_pilot_ids(path):
+    """시험 운영 기록의 참여자 ID 목록 파일을 읽는다. 한 줄에 하나, # 뒤는 설명.
+
+    (ID 목록, 참여자 ID 모양이 아니어서 읽지 못한 낱말 목록)을 돌려준다.
+    """
+    ids, bad = [], []
+    with open(path, encoding="utf-8-sig") as f:
+        for line in f:
+            for word in line.split("#", 1)[0].replace(",", " ").split():
+                pid = word.strip().upper()
+                if not is_valid_pid(pid):
+                    bad.append(word)
+                elif pid not in ids:
+                    ids.append(pid)
+    return ids, bad
 
 
 def read_codes(path):
@@ -66,9 +94,14 @@ def cross_check(csv_session, code_session):
     return bad
 
 
-def load_dataset(trials=(), sessions=(), codes=(), include_dev=False, include_incomplete=False):
-    """파일들을 읽어 Dataset을 만든다. trials/sessions/codes는 파일 경로 목록."""
+def load_dataset(trials=(), sessions=(), codes=(), include_dev=False, include_incomplete=False, pilot=()):
+    """파일들을 읽어 Dataset을 만든다. trials/sessions/codes는 파일 경로 목록.
+
+    pilot은 시험 운영 기록의 참여자 ID 목록이다. 그 기록은 include_dev, include_incomplete와 상관없이
+    참여자 분석(sessions)에 들어가지 않고 pilots에 따로 담긴다('동의 안 함'이면 거기에도 담지 않는다).
+    """
     data = Dataset()
+    pilot_ids = {str(p).strip().upper() for p in pilot}
     csv_sessions = {}
     order = []
     for path in trials:
@@ -123,7 +156,19 @@ def load_dataset(trials=(), sessions=(), codes=(), include_dev=False, include_in
         entry = {"pid": pid, "in_sheet": csv_s is not None, "in_code": code_s is not None,
                  "source": chosen.source if chosen else "", "n_trials": len(chosen.trials) if chosen else 0,
                  "complete": bool(chosen and chosen.complete), "dev": dev, "consent": consent,
-                 "cross_mismatch": mismatch, "included": False, "reason": ""}
+                 "cross_mismatch": mismatch, "included": False, "pilot": False, "reason": ""}
+
+        def adopt(target):
+            merged = dict(code_s.meta) if code_s is not None else {}
+            merged.update(meta)                        # 시트의 세션 기록이 더 자세하므로 우선
+            if mismatch is not None:
+                merged["cross_mismatch"] = mismatch
+            chosen.meta = merged
+            chosen.dev = dev
+            if str(meta.get("version", "")) == "sim":
+                chosen.label = str(meta.get("q_how", ""))
+            target.append(chosen)
+
         if consent is False:
             entry["reason"] = "설명을 들은 뒤 자료 사용에 동의하지 않음"
             if csv_s is not None and csv_s.trials:
@@ -133,6 +178,17 @@ def load_dataset(trials=(), sessions=(), codes=(), include_dev=False, include_in
                     "시트(trials)에서 이 참여자의 줄을 지워 주세요. 분석에는 쓰지 않았습니다." % (pid, len(csv_s.trials)))
         elif chosen is None:
             entry["reason"] = "판 기록 없음"
+        elif pid in pilot_ids:
+            entry["pilot"] = True
+            notes = [PILOT_REASON]
+            if dev:
+                notes.append("개발 모드 기록")
+            if consent is None:
+                notes.append("재동의 기록 없음")
+            elif not chosen.complete:
+                notes.append("일부 판 기록만 있음")
+            entry["reason"] = " · ".join(notes)
+            adopt(data.pilots)
         elif dev and not include_dev:
             entry["reason"] = "개발 모드 기록"
         elif consent is None and not include_incomplete:
@@ -143,14 +199,7 @@ def load_dataset(trials=(), sessions=(), codes=(), include_dev=False, include_in
                 entry["reason"] = "재동의 기록 없이 포함(본인 시험용)"
             elif not chosen.complete:
                 entry["reason"] = "일부 판 기록만 있음"
-            merged = dict(code_s.meta) if code_s is not None else {}
-            merged.update(meta)                        # 시트의 세션 기록이 더 자세하므로 우선
-            if mismatch is not None:
-                merged["cross_mismatch"] = mismatch
-            chosen.meta = merged
-            chosen.dev = dev
-            if str(meta.get("version", "")) == "sim":
-                chosen.label = str(meta.get("q_how", ""))
-            data.sessions.append(chosen)
+            adopt(data.sessions)
         data.log.append(entry)
+    data.pilot_missing = sorted(pilot_ids - set(order))
     return data

@@ -314,8 +314,8 @@ def _run_panels(axes, result):
                     labelcolor=INK2, borderpad=0.1)
 
 
-def participant_page(result, path):
-    """참여자별 한 장짜리 요약을 PNG로 저장한다."""
+def participant_page(result, path, heading="참여자"):
+    """참여자별 한 장짜리 요약을 PNG로 저장한다. heading은 제목의 ID 앞에 붙는 말(시험 운영 기록은 "시험 운영")."""
     setup_fonts()
     fig = plt.figure(figsize=(8.27, 11.69), dpi=DPI)
     left, right = 0.085, 0.965
@@ -323,7 +323,7 @@ def participant_page(result, path):
     n_block = result["blocks"][0]["n"]
 
     # 제목
-    fig.text(left, 0.980, "참여자 %s" % result["pid"], fontsize=15, color=INK, ha="left", va="top")
+    fig.text(left, 0.980, "%s %s" % (heading, result["pid"]), fontsize=15, color=INK, ha="left", va="top")
     src = {"csv": "시트 기록", "code": "결과 코드에서 복원", "sim": "가짜 키커"}.get(result["source"], result["source"])
     n_total = sum(e["n"] for e in result["quarters"].values())
     goals = sum(e["goals"] for e in result["quarters"].values())
