@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""실습 기록 분석: 시트에서 내려받은 CSV와 결과 코드를 읽어 표와 그림을 만든다.
+"""실습 기록 분석: 시트에서 내려받은 기록과 결과 코드를 읽어 표와 그림을 만든다.
 
 사용법
+    python analysis/analyze.py --xlsx data/kick.xlsx --codes data/codes.txt
     python analysis/analyze.py --trials data/trials.csv --sessions data/sessions.csv --codes data/codes.txt
+        --xlsx      시트를 [파일 > 다운로드 > Microsoft Excel]로 받은 파일 (trials, sessions 탭을 읽는다)
         --trials    판 기록 시트를 내려받은 CSV (여러 개 가능)
         --sessions  세션 기록 시트를 내려받은 CSV (질문 답변, 재동의 여부)
         --codes     참여자가 보내 준 결과 코드를 모은 글 파일 (한 줄에 하나, 카톡 대화를 그대로 붙여도 됨)
-    셋 중 있는 것만 주면 된다. 시트 기록이 빠진 사람은 결과 코드에서 복원한다.
+    있는 것만 주면 된다. 시트 기록이 빠진 사람은 결과 코드에서 복원한다.
 
 결과 (기본 data/out/)
     report.md                  전체 결과를 글과 표로 정리
@@ -26,17 +28,20 @@ import argparse
 import os
 import sys
 import time
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from pk.analysis import analyze_session, group_summary              # noqa: E402
 from pk.dataset import load_dataset                                 # noqa: E402
+from pk.xlsx import sheet_names                                     # noqa: E402
 from pk.report import (block_table, build_report, comparison_table, premise_table,   # noqa: E402
                        quarter_table, summary_table, write_csv)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="승부차기 실습 기록 분석")
+    ap.add_argument("--xlsx", nargs="*", default=[], help="시트를 엑셀 파일로 내려받은 것 (trials, sessions 탭)")
     ap.add_argument("--trials", nargs="*", default=[], help="판 기록 CSV")
     ap.add_argument("--sessions", nargs="*", default=[], help="세션 기록 CSV")
     ap.add_argument("--codes", nargs="*", default=[], help="결과 코드를 모은 글 파일")
@@ -47,11 +52,21 @@ def main(argv=None):
     ap.add_argument("--shuffles", type=int, default=1000, help="순서 섞기 횟수 (기본 1000)")
     ap.add_argument("--no-figures", action="store_true", help="그림을 만들지 않음")
     args = ap.parse_args(argv)
+    args.trials = args.xlsx + args.trials            # 엑셀 파일은 판 기록과 세션 기록 양쪽으로 읽는다
+    args.sessions = args.xlsx + args.sessions
     if not (args.trials or args.codes):
-        ap.error("--trials나 --codes 중 하나는 있어야 합니다.")
+        ap.error("--xlsx, --trials, --codes 중 하나는 있어야 합니다.")
     for path in args.trials + args.sessions + args.codes:
         if not os.path.exists(path):
             ap.error("파일이 없습니다: %s" % path)
+    for path in args.xlsx:
+        try:
+            tabs = sheet_names(path)
+        except (zipfile.BadZipFile, KeyError):
+            ap.error("엑셀 파일(.xlsx)로 읽을 수 없습니다: %s" % path)
+        missing = [tab for tab in ("trials", "sessions") if tab not in tabs]
+        if missing:
+            ap.error("엑셀 파일에 %s 탭이 없습니다: %s (있는 탭: %s)" % (", ".join(missing), path, ", ".join(tabs) or "없음"))
 
     data = load_dataset(args.trials, args.sessions, args.codes, include_dev=args.include_dev,
                         include_incomplete=args.include_incomplete)

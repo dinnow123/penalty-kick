@@ -185,30 +185,46 @@ def write_trials_csv(path, sessions):
                 w.writerow(row)
 
 
-def read_trials_csv(path):
-    """시트에서 내려받은 CSV를 읽는다. 같은 판이 두 번 올라와 있으면 먼저 온 것만 쓴다."""
-    by_pid = {}
-    dev_flag = {}
+def _table_rows(path, tab):
+    """표를 줄마다 {칸 이름: 값}으로 읽는다. CSV면 그 파일을, 엑셀 파일(.xlsx)이면 그 안의 tab 탭을 읽는다.
+
+    엑셀 파일은 구글 시트의 [파일 > 다운로드 > Microsoft Excel]로 받은 것이다(탭이 모두 들어 있다).
+    """
+    if str(path).lower().endswith(".xlsx"):
+        from .xlsx import read_sheet
+        table = read_sheet(path, tab)
+        header = [h.strip() for h in table[0]] if table else []
+        for line in table[1:]:
+            yield {h: v for h, v in zip(header, line + [""] * (len(header) - len(line))) if h}
+        return
     with open(path, newline="", encoding="utf-8-sig") as f:
         for raw in csv.DictReader(f):
-            pid = (raw.get("pid") or "").strip()
-            if not pid:
-                continue
-            row = {}
-            for key in _DIR_FIELDS:
-                row[key] = DIR_CHARS.index(raw[key].strip().upper())
-            for key in _INT_FIELDS:
-                row[key] = _to_int(raw[key])
-            for key in ("p1_lvl", "p2_lvl", "p3_lvl", "gk_mode", "gk_plan"):
-                row[key] = (raw.get(key) or "").strip()
-            if "gk_lvl" in raw:
-                row["gk_lvl"] = (raw.get("gk_lvl") or "").strip()
-            else:                                   # 이 열이 없는 기록: 그 판의 골키퍼였던 예측기의 단계로 채운다
-                row["gk_lvl"] = row.get(row["gk_mode"].lower() + "_lvl", "") if row["gk_mode"] in ("P1", "P2", "P3") else ""
-            for key in _OPT_NUM_FIELDS:
-                row[key] = _to_int(raw.get(key))
-            dev_flag[pid] = dev_flag.get(pid, False) or bool(_to_int(raw.get("dev"), 0))
-            by_pid.setdefault(pid, {}).setdefault(row["trial"], row)
+            yield raw
+
+
+def read_trials_csv(path):
+    """시트에서 내려받은 판 기록(CSV, 또는 엑셀 파일의 trials 탭)을 읽는다. 같은 판이 두 번 올라와 있으면 먼저 온 것만 쓴다."""
+    by_pid = {}
+    dev_flag = {}
+    for raw in _table_rows(path, "trials"):
+        pid = (raw.get("pid") or "").strip()
+        if not pid:
+            continue
+        row = {}
+        for key in _DIR_FIELDS:
+            row[key] = DIR_CHARS.index(raw[key].strip().upper())
+        for key in _INT_FIELDS:
+            row[key] = _to_int(raw[key])
+        for key in ("p1_lvl", "p2_lvl", "p3_lvl", "gk_mode", "gk_plan"):
+            row[key] = (raw.get(key) or "").strip()
+        if "gk_lvl" in raw:
+            row["gk_lvl"] = (raw.get("gk_lvl") or "").strip()
+        else:                                   # 이 열이 없는 기록: 그 판의 골키퍼였던 예측기의 단계로 채운다
+            row["gk_lvl"] = row.get(row["gk_mode"].lower() + "_lvl", "") if row["gk_mode"] in ("P1", "P2", "P3") else ""
+        for key in _OPT_NUM_FIELDS:
+            row[key] = _to_int(raw.get(key))
+        dev_flag[pid] = dev_flag.get(pid, False) or bool(_to_int(raw.get("dev"), 0))
+        by_pid.setdefault(pid, {}).setdefault(row["trial"], row)
     sessions = []
     for pid, rows in by_pid.items():
         trials = [rows[k] for k in sorted(rows)]
@@ -235,11 +251,10 @@ def _plain_text(value):
 
 
 def read_sessions_csv(path):
-    """세션 기록 CSV를 {참여자 ID: 기록}으로 읽는다. 같은 ID가 여러 줄이면 마지막 줄이 이긴다."""
+    """세션 기록(CSV, 또는 엑셀 파일의 sessions 탭)을 {참여자 ID: 기록}으로 읽는다. 같은 ID가 여러 줄이면 마지막 줄이 이긴다."""
     out = {}
-    with open(path, newline="", encoding="utf-8-sig") as f:
-        for raw in csv.DictReader(f):
-            pid = (raw.get("pid") or "").strip()
-            if pid:
-                out.setdefault(pid, {}).update({k: _plain_text(v) for k, v in raw.items() if v not in (None, "")})
+    for raw in _table_rows(path, "sessions"):
+        pid = (raw.get("pid") or "").strip()
+        if pid:
+            out.setdefault(pid, {}).update({k: _plain_text(v) for k, v in raw.items() if v not in (None, "")})
     return out
