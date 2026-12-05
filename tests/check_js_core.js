@@ -89,9 +89,15 @@ vectors.codec.forEach(function (v, i) {
   var a = v.args;
   var code = core.encodeCode(v.pid, fromLR(v.shots), fromLR(v.keepers), v.n_quarters, v.n_per_quarter, {
     completed: a.completed, reconsent: a.reconsent, changed: a.changed, read: a.read, dev: a.dev,
-    includeData: a.include_data !== false
+    includeData: a.include_data !== false, goals: a.goals
   });
   same('codec #' + i + ' ' + v.pid, code, v.code);
+});
+
+vectors.reward.forEach(function (v) {
+  var r = core.reward(v.goals);
+  same('reward ' + v.goals, [r.goals, r.base, r.bonus, r.total, core.rewardText(v.goals)].join('|'),
+    [v.goals, v.base, v.bonus, v.total, v.text].join('|'));
 });
 
 for (var k = 0; k < 200; k++) {

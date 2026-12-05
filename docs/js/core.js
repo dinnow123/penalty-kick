@@ -335,7 +335,8 @@
 
   var ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   var LETTERS = ALPHABET.slice(0, 24);
-  var CODE_VERSION = 1;
+  var CODE_VERSION = 1;          // 판 기록이 든 코드
+  var CODE_VERSION_TOTAL = 2;    // 판 기록 없이 총 골 수만 든 코드
   var PID_LENGTH = 8;
 
   var CRC_TABLE = null;
@@ -401,12 +402,15 @@
     return chars;
   }
 
-  /* info: { completed, reconsent, changed, read(0~7), dev, includeData } */
+  /* info: { completed, reconsent, changed, read(0~7), dev, includeData, goals }
+     includeData가 false면 판 기록을 담지 않는다. 이때 goals(본 경기에서 넣은 골의 합계)를 주면 그 수만 담는다. */
   function encodeCode(pid, shots, keepers, nQuarters, nPerQuarter, info) {
     info = info || {};
     if (!isValidPid(pid)) throw new Error('bad pid');
     var includeData = info.includeData !== false;
     var total = nQuarters * nPerQuarter;
+    var withTotal = !includeData && info.goals !== undefined && info.goals !== null;
+    if (withTotal && !(info.goals >= 0 && info.goals <= total && Math.floor(info.goals) === info.goals)) throw new Error('bad goals');
     var read = info.read || 0;
     if (read < 0 || read > 7) throw new Error('bad read');
     var flags = 0;
@@ -419,11 +423,32 @@
       if (shots.length !== total || keepers.length !== total) throw new Error('bad length');
       flags |= 128;
     }
-    var body = [CODE_VERSION].concat(pidToBytes(pid), [flags, nQuarters, nPerQuarter]);
+    var body = [withTotal ? CODE_VERSION_TOTAL : CODE_VERSION].concat(pidToBytes(pid), [flags, nQuarters, nPerQuarter]);
     if (includeData) body = body.concat(packBits(shots), packBits(keepers));
+    else if (withTotal) body.push((info.goals >>> 8) & 0xFF, info.goals & 0xFF);
     var crc = crc32(body);
     body.push((crc >>> 24) & 0xFF, (crc >>> 16) & 0xFF, (crc >>> 8) & 0xFF, crc & 0xFF);
     return b32encode(body);
+  }
+
+  // ---------- 보상 ----------
+
+  var REWARD_BASE = 5000;        // 끝까지 마친 사람의 참여 보상(원)
+  var REWARD_PER_GOAL = 15;      // 본 경기에서 넣은 골 1개당(원). 연습은 세지 않는다
+
+  function reward(scored) {
+    var bonus = REWARD_PER_GOAL * scored;
+    return { goals: scored, base: REWARD_BASE, bonus: bonus, total: REWARD_BASE + bonus };
+  }
+
+  function won(amount) {
+    return String(amount).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '원';
+  }
+
+  // 예: 302골 → 5,000원 + 4,530원 = 9,530원
+  function rewardText(scored) {
+    var r = reward(scored);
+    return scored + '골 → ' + won(r.base) + ' + ' + won(r.bonus) + ' = ' + won(r.total);
   }
 
   function randomPid() {
@@ -460,6 +485,11 @@
     crc32: crc32,
     isValidPid: isValidPid,
     encodeCode: encodeCode,
+    REWARD_BASE: REWARD_BASE,
+    REWARD_PER_GOAL: REWARD_PER_GOAL,
+    reward: reward,
+    won: won,
+    rewardText: rewardText,
     randomPid: randomPid
   };
 });

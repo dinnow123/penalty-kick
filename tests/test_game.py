@@ -14,8 +14,9 @@ import pytest
 
 from pk.codec import code_length, decode_code
 from pk.dataset import load_dataset
-from pk.engine import N_QUARTERS
+from pk.engine import N_QUARTERS, TRIALS_PER_QUARTER
 from pk.records import Session, check_integrity, read_sessions_csv, read_trials_csv
+from pk.reward import REWARD_BASE, REWARD_PER_GOAL, reward, reward_text, won
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOCS = os.path.normpath(os.path.join(HERE, "..", "docs"))
@@ -100,6 +101,23 @@ def test_docs_has_no_study_talk():
     assert [word for word in ("패턴", "버릇", "읽", "예측", "학습", "심리") if word in html] == []
 
 
+def test_docs_reward_rule():
+    """보상 규칙(2026-12-05 사용자 결정): 참여 보상 5,000원 + 본 경기의 골 1개당 15원.
+    안내 화면의 문장과 예시는 규칙대로 계산한 값이어야 하고, 지급 수단과 확률 이야기는 화면에 적지 않는다."""
+    assert (REWARD_BASE, REWARD_PER_GOAL) == (5000, 15)
+    core = read("js/core.js")
+    assert "var REWARD_BASE = %d;" % REWARD_BASE in core and "var REWARD_PER_GOAL = %d;" % REWARD_PER_GOAL in core
+    page = re.sub(r"<[^>]+>", "", read("index.html"))
+    assert "참여 보상 %s에, 넣은 골 1개당 %d원을 더해 보내 드립니다." % (won(REWARD_BASE), REWARD_PER_GOAL) in page
+    example = reward(300)
+    assert "예: 600번 중 300골이면 %s + %s = %s" % (won(example["base"]), won(example["bonus"]), won(example["total"])) in page
+    assert reward_text(300) == "300골 → 5,000원 + 4,500원 = 9,500원"
+    assert N_QUARTERS * TRIALS_PER_QUARTER == 600
+    for name in GAME_FILES[1:]:
+        text = read(name)
+        assert [word for word in ("기프티콘", "스타벅스", "송금", "계좌", "확률", "기대 수익", "기대수익", "기댓값") if word in text] == [], name
+
+
 # ---------- 브라우저로 돌려 보는 검사 ----------
 
 @pytest.fixture(scope="module")
@@ -119,7 +137,7 @@ def test_game_screens_pass(game):
     done, data = game
     assert done.returncode == 0, done.stdout + done.stderr
     assert "모두 통과" in done.stdout
-    assert data["checks"] >= 240 and not data["failed"] and not data["crashed"]
+    assert data["checks"] >= 320 and not data["failed"] and not data["crashed"]
     # 차고 나서 다음 판 준비까지 0.9초 안쪽
     assert 700 <= data["timing"]["cycleMedian"] < 900
 
@@ -150,7 +168,7 @@ def session_is_complete(run):
 def test_game_codes_decode(game):
     """브라우저가 만든 결과 코드를 Python으로 풀어 판 기록과 대조한다."""
     _, data = game
-    seen = 0
+    seen = shown_reward = 0
     for run in data["runs"]:
         if run["name"] == "q3":
             assert run["code"] == ""          # 일부 쿼터만 한 기록에는 코드가 없다
@@ -162,7 +180,11 @@ def test_game_codes_decode(game):
         if run["name"] == "decline" or run.get("declined"):
             assert not info["has_data"] and not info["reconsent"] and info["shots"] is None
             assert not info["changed"] and info["read"] == 0
-            assert len(run["code"]) == code_length(N_QUARTERS, run["n"], has_data=False) == 21
+            assert len(run["code"]) == code_length(N_QUARTERS, run["n"], has_data=False) == 24
+            # 판 기록은 없어도 총 골 수는 남는다(보상 계산용). 화면에 보였던 쿼터별 골 수의 합과 같아야 한다
+            assert info["version"] == 2 and info["goals"] == run["total"]
+            # 화면에 보인 금액이 해독 도구가 계산하는 금액과 같다
+            assert run["reward"] == reward_text(info["goals"])
             continue
         answers = run["session"]["answers"]
         assert info["has_data"] and info["reconsent"]
@@ -170,7 +192,11 @@ def test_game_codes_decode(game):
         assert info["keepers"] == [row["keeper"] for row in run["rows"]]
         assert info["changed"] == (answers["changed"] == "예") and info["read"] == answers["read"]
         assert len(run["code"]) == code_length(N_QUARTERS, run["n"])
-    assert seen >= 17
+        assert info["version"] == 1 and info["goals"] == sum(row["goal"] for row in run["rows"])
+        if "reward" in run:
+            assert run["reward"] == reward_text(info["goals"])
+            shown_reward += 1
+    assert seen >= 17 and shown_reward >= 1
 
 
 # ---------- 가짜 시트에 올라간 기록을 분석 코드로 읽어 보기 ----------

@@ -10,7 +10,7 @@
 <meta property="og:description" content="왼쪽이나 오른쪽으로 차서 골을 넣어 보세요. 약 15분 걸려요.">
 <meta property="og:type" content="website">
 <title>승부차기</title>
-<link rel="stylesheet" href="css/style.css?v=1.2.1">
+<link rel="stylesheet" href="css/style.css?v=1.3.0">
 </head>
 <body>
 <div id="app">
@@ -28,12 +28,15 @@
         <li>조용한 곳에서, 화면을 세로로 두고 진행해 주세요.</li>
         <li>기록(어느 쪽으로 찼는지, 걸린 시간, 기기 종류)은 <b>수업 과제에만</b> 쓰고, 이름은 받지 않습니다. 본 실험에서 사용된 데이터는 철저하게 관리하겠습니다.</li>
         <li>이 실험으로 예상되는 위험은 없습니다. 다만 손이나 눈이 조금 피로할 수 있으니 쿼터 사이에 쉬어 가며 진행하세요. 그만두고 싶으면 <b>언제든</b> 창을 닫으시면 됩니다.</li>
-        <li>끝나면 <b>결과 코드</b>가 나옵니다. 코드를 보내 주시면 스타벅스 기프티콘을 드립니다.</li>
+        <li>끝까지 마치면 <b>결과 코드</b>가 나옵니다. 코드를 보내 주시면 <b>참여 보상 5,000원</b>에, <b>넣은 골 1개당 15원</b>을 더해 보내 드립니다.<span class="example">예: 600번 중 300골이면 5,000원 + 4,500원 = 9,500원</span>연습에서 넣은 골은 세지 않고, 한 사람당 한 번만 드립니다.</li>
       </ul>
     </div>
     <div class="actions">
-      <button id="btn-consent" class="btn" type="button">동의하고 시작하기</button>
-      <p class="fine">누르면 위 내용에 동의한 것으로 보겠습니다.</p>
+      <label class="typed-label" for="consent-input">위 내용에 동의하시면 아래 칸에 <b>동의합니다</b>라고 입력해 주세요.</label>
+      <input id="consent-input" class="typed" type="text" inputmode="text" lang="ko" maxlength="20" placeholder="동의합니다"
+        autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" aria-describedby="consent-hint">
+      <button id="btn-consent" class="btn" type="button" disabled>동의하고 시작하기</button>
+      <p class="fine" id="consent-hint" aria-live="polite">입력하면 시작 버튼을 누를 수 있습니다.</p>
     </div>
   </section>
 
@@ -134,10 +137,10 @@
       <div id="debrief-choose">
         <button id="btn-agree" class="btn" type="button">내 기록을 써도 좋아요</button>
         <button id="btn-decline" class="btn secondary" type="button">내 기록은 빼 주세요</button>
-        <p class="fine">어느 쪽을 골라도 결과 코드가 나오고 기프티콘을 받을 수 있어요.</p>
+        <p class="fine">어느 쪽을 골라도 결과 코드가 나오고 보상은 똑같이 받아요.</p>
       </div>
       <div id="debrief-confirm" hidden>
-        <p class="fine strong">기록을 빼면 바로 지워져서 되돌릴 수 없어요. 뺄까요?</p>
+        <p class="fine strong">기록을 빼면 바로 지워져서 되돌릴 수 없어요. 보상 계산을 위해 총 골 수만 남겨요. 뺄까요?</p>
         <button id="btn-decline-no" class="btn secondary" type="button">아니요, 돌아갈게요</button>
         <button id="btn-decline-yes" class="btn secondary" type="button">네, 빼 주세요</button>
       </div>
@@ -149,11 +152,13 @@
       <h2 id="result-title">끝났어요. 수고하셨어요!</h2>
       <p id="result-note" class="note" hidden></p>
       <div id="result-goals" class="goals" hidden></div>
+      <p class="caption" id="reward-caption" hidden>받을 보상</p>
+      <div id="result-reward" class="reward" hidden></div>
       <p class="caption">결과 코드</p>
       <div id="result-code" class="code"></div>
       <button id="btn-copy" class="btn" type="button">코드 복사</button>
       <p id="copy-msg" class="fine" aria-live="polite"></p>
-      <p id="result-text">이 코드를 복사해서 카톡으로 보내 주세요. 기프티콘을 보내 드릴게요. 코드를 보낸 뒤에는 창을 닫아도 돼요.</p>
+      <p id="result-text">이 코드를 복사해서 카톡으로 보내 주세요. 보상을 보내 드릴게요. 코드를 보낸 뒤에는 창을 닫아도 돼요.</p>
       <p id="result-quiet">아직 참여하지 않은 친구에게는 게임 내용을 말하지 말아 주세요.</p>
       <p id="dev-reset" class="fine" hidden><span id="dev-sync"></span><a href="#" id="link-reset">개발용: 처음부터 다시</a></p>
     </div>
@@ -173,11 +178,11 @@
   <noscript><div class="overlay"><h2>자바스크립트를 켜 주세요</h2><p>이 게임은 자바스크립트가 켜져 있어야 해요.</p></div></noscript>
 </div>
 
-<script src="js/config.js?v=1.2.1"></script>
-<script src="js/core.js?v=1.2.1"></script>
-<script src="js/store.js?v=1.2.1"></script>
-<script src="js/sync.js?v=1.2.1"></script>
-<script src="js/stage.js?v=1.2.1"></script>
-<script src="js/app.js?v=1.2.1"></script>
+<script src="js/config.js?v=1.3.0"></script>
+<script src="js/core.js?v=1.3.0"></script>
+<script src="js/store.js?v=1.3.0"></script>
+<script src="js/sync.js?v=1.3.0"></script>
+<script src="js/stage.js?v=1.3.0"></script>
+<script src="js/app.js?v=1.3.0"></script>
 </body>
 </html>

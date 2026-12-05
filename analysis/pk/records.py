@@ -139,7 +139,7 @@ def session_from_code(text):
     meta = {"completed": int(d["completed"]), "reconsent": int(d["reconsent"]),
             "q_changed": "예" if d["changed"] else "아니오", "q_read": d["read"] or ""}
     if not d["has_data"]:
-        return Session(d["pid"], [], "code", meta=meta, dev=d["dev"])
+        return Session(d["pid"], [], "code", meta=meta, dev=d["dev"], n_per_quarter=d["n_per_quarter"])
     rows = replay(fnv1a32(d["pid"]), d["shots"], d["n_per_quarter"])
     mismatch = []
     for row, keeper in zip(rows, d["keepers"]):
@@ -151,11 +151,17 @@ def session_from_code(text):
     return Session(d["pid"], rows, "code", meta=meta, dev=d["dev"], n_per_quarter=d["n_per_quarter"])
 
 
-def code_from_session(session, completed=True, reconsent=True, changed=False, read=0, include_data=True):
+def code_from_session(session, completed=True, reconsent=True, changed=False, read=0, include_data=True,
+                      with_total=True):
+    """세션의 결과 코드. include_data=False면 게임이 자료 사용에 동의하지 않은 사람에게 주는 코드(총 골 수만 든 것)가 된다.
+
+    with_total=False면 게임 1.2.1까지의 모양(골 수도 없는 것)으로 만든다.
+    """
+    goals = sum(session.column("goal")) if (with_total and not include_data) else None
     return encode_code(session.pid, session.column("shot"), session.column("keeper"),
                        len(session.quarters), session.n_per_quarter, completed=completed,
                        reconsent=reconsent, changed=changed, read=read, dev=session.dev,
-                       include_data=include_data)
+                       include_data=include_data, goals=goals)
 
 
 # ---------- CSV ----------

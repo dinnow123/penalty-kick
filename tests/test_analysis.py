@@ -14,7 +14,7 @@ from pk.analysis import (ALPHA, COMPARE_PAIRS, EXPLOITED, GUESS_LEVEL, HIT_NAMES
                          NONCONTINGENT, PREMISE, READ, analyze_session, contingency, contingency_baseline,
                          group_summary, hit_rate, lz_change, moved, pooled_premise, readable, reinforcement,
                          verdict_text)
-from pk.codec import code_length, find_codes, unreadable_lines                               # noqa: E402
+from pk.codec import code_length, encode_code, find_codes, unreadable_lines                  # noqa: E402
 from pk.dataset import load_dataset, read_pilot_ids                                          # noqa: E402
 from pk.kickers import make_kicker                                                           # noqa: E402
 from pk.metrics import (FAMILY, NULL_FILE, binom_pmf, critical_count, family_null,           # noqa: E402
@@ -22,6 +22,7 @@ from pk.metrics import (FAMILY, NULL_FILE, binom_pmf, critical_count, family_nul
                         lz_reference, minp_test, null_cells, null_triples, online_hits, rate, shuffle_test)
 from pk.records import (Session, code_from_session, random_pid, simulate_session,            # noqa: E402
                         write_sessions_csv, write_trials_csv)
+from pk.reward import reward, reward_text, won                                               # noqa: E402
 from pk.report import (FAMILY_LABEL, TABLE_RULES, block_table, build_report, comparison_table,     # noqa: E402
                        contingency_cells, levels_text, premise_table, quarter_table, read_cell, shorten,
                        summary_table, table_rows, text_width, wrap)
@@ -420,8 +421,14 @@ def test_pilot_id_list(tmp_path):
 def test_code_overrides_when_consent_was_declined_there(tmp_path, sessions):
     s = sessions[0]
     no_data = code_from_session(s, reconsent=False, include_data=False)
-    assert len(no_data) == code_length(4, 150, has_data=False) == 21
+    assert len(no_data) == code_length(4, 150, has_data=False) == 24
     files = write_files(tmp_path, [s], [meta_for(s)], [no_data])
+    data = load_dataset(files["trials"], files["sessions"], files["codes"], include_incomplete=True)
+    assert data.sessions == [] and "동의하지 않음" in data.excluded[0]["reason"]
+    # 게임 1.2.1까지의 코드(골 수 없음, 21글자)로도 똑같이 빠진다
+    old = code_from_session(s, reconsent=False, include_data=False, with_total=False)
+    assert len(old) == 21
+    files = write_files(tmp_path, [s], [meta_for(s)], [old], name="old")
     data = load_dataset(files["trials"], files["sessions"], files["codes"], include_incomplete=True)
     assert data.sessions == [] and "동의하지 않음" in data.excluded[0]["reason"]
 
@@ -575,7 +582,52 @@ def test_cli_end_to_end(tmp_path, sessions, capsys):
     assert [s.column("p3_hit") for s in restored] == [s.column("p3_hit") for s in sessions[:3]]
     assert decode_code.main([code_from_session(sessions[0])[:-5]]) == 1
     assert "풀지 못한 코드" in capsys.readouterr().out
+    # 코드마다 보상이 나오고, 끝에 한 번에 정리된다
+    for s in sessions[:3]:
+        assert "보상: " + reward_text(sum(s.column("goal"))) in printed
+    total = sum(reward(sum(s.column("goal")))["total"] for s in sessions[:3])
+    assert "보낼 사람 3명, 합계 %s" % won(total) in printed
     assert analyze.main(["--trials"] + files["trials"] + ["--out", out, "--no-figures"]) == 1   # 동의 확인 불가
+
+
+def test_decode_tool_reward_summary(tmp_path, sessions, capsys, monkeypatch):
+    """해독 도구의 보상 정리(사용자가 보상을 보낼 때 확인용): 기록을 뺀 사람도 같은 금액,
+    개발 모드·시험 운영·끝까지 하지 않은 기록·같은 참여자의 두 번째 코드는 합계에서 뺀다."""
+    import decode_code
+    a, b, c, d = sessions
+    goals = {s.pid: sum(s.column("goal")) for s in sessions}
+    kept = code_from_session(a)                                              # 기록을 써도 좋다고 한 사람
+    gone = code_from_session(b, reconsent=False, include_data=False)         # 기록은 뺀 사람(총 골 수만 든 코드)
+    dev = encode_code(c.pid, c.column("shot"), c.column("keeper"), 4, 150, dev=True)   # 개발 모드
+    pilot = code_from_session(d)                                             # 시험 운영(목록에 적힌 ID)
+    half = code_from_session(c, completed=False)                             # 끝까지 하지 않은 기록
+    old = code_from_session(a, reconsent=False, include_data=False, with_total=False)   # 같은 사람의 예전 모양 코드
+    listed = tmp_path / "pilot_ids.txt"
+    listed.write_text("# 시험 운영\n%s  # 본인\n" % d.pid, encoding="utf-8")
+    monkeypatch.setattr(decode_code, "PILOT_FILE", str(listed))
+    path = tmp_path / "chat.txt"
+    path.write_text("\n".join(["[오후 3:01] 친구1: " + kept, "[오후 3:05] 친구2: 여기요 " + gone, dev, pilot, half, old]),
+                    encoding="utf-8")
+    capsys.readouterr()
+    assert decode_code.main(["--file", str(path)]) == 0
+    printed = capsys.readouterr().out
+    assert "코드 6개를 풀었습니다" in printed
+    assert "총 골 수만 들어 있음: %d골" % goals[b.pid] in printed
+    summary = printed[printed.index("보상 정리"):]
+    rows = summary.splitlines()[1:7]
+    assert [row.split()[0] for row in rows] == [a.pid, b.pid, c.pid, d.pid, c.pid, a.pid]
+    assert reward_text(goals[a.pid]) in rows[0] and "합계에서 뺌" not in rows[0] and "[" not in rows[0]
+    assert reward_text(goals[b.pid]) in rows[1] and "[기록은 뺌]" in rows[1] and "합계에서 뺌" not in rows[1]
+    assert "개발 모드" in rows[2] and "합계에서 뺌" in rows[2]
+    assert "시험 운영" in rows[3] and "합계에서 뺌" in rows[3]
+    assert "끝까지 하지 않음" in rows[4] and "합계에서 뺌" in rows[4]
+    assert "같은 참여자의 코드가 또 있음" in rows[5] and "합계에서 뺌" in rows[5]
+    total = reward(goals[a.pid])["total"] + reward(goals[b.pid])["total"]
+    assert "보낼 사람 2명, 합계 %s" % won(total) in summary
+    # 계산 함수만 따로: 목록을 주지 않으면 시험 운영 기록도 합계에 들어간다
+    found = find_codes(path.read_text(encoding="utf-8"))
+    assert decode_code.payout(found, [d.pid])[1:] == (2, total)
+    assert decode_code.payout(found)[1:] == (3, total + reward(goals[d.pid])["total"])
 
 
 def test_cli_keeps_pilot_records_out_of_the_participant_tables(tmp_path, sessions, capsys):

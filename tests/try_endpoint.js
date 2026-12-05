@@ -206,7 +206,7 @@ function netSummary(net) {
       const pid = gone.st.session.pid;
       console.log('  참여자 ' + pid);
       say(!gone.timedOut, '끝까지 진행하고 다 올렸다', gone.timedOut);
-      say(gone.st.session.reconsent === 0 && String(gone.st.session.code).length === 21, '판 기록이 없는 21글자 코드가 나왔다', gone.st.session.code);
+      say(gone.st.session.reconsent === 0 && String(gone.st.session.code).length === 24, '판 기록이 없는 24글자 코드(총 골 수만 든 것)가 나왔다', gone.st.session.code);
       say(gone.sy.pending === 0 && gone.sy.dropped === 0 && gone.sy.sent >= 1, '지워 달라는 요청까지 모두 보냈다', JSON.stringify(gone.sy));
       const removed = gone.replies.filter(function (r) { return r && r.removed !== undefined; })[0];
       if (removed) console.log('  서버의 답: 지운 판 기록 ' + removed.removed + '줄');
@@ -268,7 +268,7 @@ function netSummary(net) {
   if (seen.length) console.log('\n시트에서 볼 것');
   seen.forEach(function (one) {
     if (one.declined) {
-      console.log('  - sessions 탭: ' + one.pid + ' 한 줄(completed 1, reconsent 0, 21글자 코드). trials 탭에는 이 참여자의 줄이 없다.');
+      console.log('  - sessions 탭: ' + one.pid + ' 한 줄(completed 1, reconsent 0, 24글자 코드). trials 탭에는 이 참여자의 줄이 없다.');
     } else {
       console.log('  - trials 탭: pid가 ' + one.pid + '인 줄 ' + one.rows + '개(dev 칸은 1)');
       console.log('  - sessions 탭: ' + one.pid + ' 한 줄(completed 1, reconsent 1, 결과 코드)');

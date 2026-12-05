@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from pk.codec import (ALPHABET, clean_code, decode_code, encode_code, is_valid_pid)
+from pk.codec import (ALPHABET, clean_code, code_length, decode_code, encode_code, find_codes, is_valid_pid)
 from pk.engine import Engine, make_schedule, practice_schedule
 from pk.kickers import KICKER_KINDS, make_kicker
 from pk.metrics import (alternation_rate, binom_test, lz76, lz_normalized, online_hits, rate,
@@ -14,6 +14,7 @@ from pk.metrics import (alternation_rate, binom_test, lz76, lz_normalized, onlin
 from pk.predictor import ContextPredictor
 from pk.records import (check_integrity, code_from_session, random_pid, read_trials_csv,
                         session_from_code, simulate_session, write_trials_csv)
+from pk.reward import REWARD_BASE, REWARD_PER_GOAL, reward, reward_text, won
 from pk.rng import Mulberry32, fnv1a32, sub_seed
 
 VECTORS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors", "vectors.json")
@@ -261,6 +262,59 @@ def test_code_without_data():
     code = encode_code("KQ7M2XPA", None, None, 4, 150, reconsent=False, include_data=False)
     d = decode_code(code)
     assert d["has_data"] is False and d["shots"] is None and d["reconsent"] is False and d["completed"] is True
+
+
+def test_code_with_total_goals_only():
+    """자료 사용에 동의하지 않은 사람의 코드: 판 기록 없이 총 골 수만 든다(보상 계산용. 2026-12-05 사용자 결정)."""
+    code = encode_code("KQ7M2XPA", None, None, 4, 150, reconsent=False, include_data=False, goals=302)
+    assert len(code) == code_length(4, 150, has_data=False) == 24
+    d = decode_code(code)
+    assert (d["version"], d["goals"], d["has_data"], d["shots"], d["keepers"]) == (2, 302, False, None, None)
+    assert d["pid"] == "KQ7M2XPA" and d["completed"] and not d["reconsent"] and not d["dev"]
+    assert (d["n_quarters"], d["n_per_quarter"]) == (4, 150)
+    for goals in (0, 1, 255, 256, 600):
+        made = encode_code("KQ7M2XPA", None, None, 4, 150, reconsent=False, include_data=False, goals=goals)
+        assert decode_code(made)["goals"] == goals and len(made) == 24
+    for bad in (-1, 601):
+        with pytest.raises(ValueError):
+            encode_code("KQ7M2XPA", None, None, 4, 150, reconsent=False, include_data=False, goals=bad)
+    # 글자 하나가 바뀌거나 빠지면 풀리지 않는다(골 수를 고쳐 적을 수 없다)
+    for i in range(len(code)):
+        other = code[:i] + ("B" if code[i] != "B" else "C") + code[i + 1:]
+        with pytest.raises(ValueError):
+            decode_code(other)
+    with pytest.raises(ValueError):
+        decode_code(code[:-1])
+    # 예전 모양(게임 1.2.1까지. 골 수 없음, 21글자)도 읽는다
+    old = encode_code("KQ7M2XPA", None, None, 4, 150, reconsent=False, include_data=False)
+    assert len(old) == code_length(4, 150, has_data=False, with_total=False) == 21
+    assert (decode_code(old)["version"], decode_code(old)["goals"]) == (1, None)
+    # 판 기록이 든 코드에서는 골 수를 판 기록에서 센다(슛과 골키퍼 방향이 다른 판)
+    shots, keepers = [0, 1] * 300, [0] * 450 + [1] * 150
+    full = decode_code(encode_code("KQ7M2XPA", shots, keepers, 4, 150))
+    assert (full["version"], full["goals"]) == (1, 225 + 75)
+    # 대화 글에 섞여 있어도 세 가지 모양을 모두 찾는다
+    text = "보냅니다 %s\n\n예전 것: %s 그리고\n%s 입니다" % (code, old, encode_code("B3HT9WQ2", shots, keepers, 4, 150))
+    assert [(c, d["pid"], d["goals"]) for c, d in find_codes(text)][:2] == [(code, "KQ7M2XPA", 302), (old, "KQ7M2XPA", None)]
+    assert [d["goals"] for _, d in find_codes(text)] == [302, None, 300]
+
+
+def test_reward_rule():
+    """보상: 참여 보상 5,000원 + 본 경기에서 넣은 골 1개당 15원(2026-12-05 사용자 결정)."""
+    assert (REWARD_BASE, REWARD_PER_GOAL) == (5000, 15)
+    assert reward(0) == {"goals": 0, "base": 5000, "bonus": 0, "total": 5000}
+    assert reward(302) == {"goals": 302, "base": 5000, "bonus": 4530, "total": 9530}
+    assert reward(600)["total"] == 14000
+    assert reward_text(302) == "302골 → 5,000원 + 4,530원 = 9,530원"       # 사용자가 준 예시 그대로
+    assert reward_text(300) == "300골 → 5,000원 + 4,500원 = 9,500원"
+    assert reward_text(0) == "0골 → 5,000원 + 0원 = 5,000원"
+    assert (won(0), won(999), won(1000), won(1234567)) == ("0원", "999원", "1,000원", "1,234,567원")
+    # 기록을 뺀 사람도 같은 금액: 세션에서 만든 "총 골 수만 든 코드"의 골 수가 판 기록의 골 수와 같다
+    s = run("alt70", "KQ7M2XPA")
+    scored = sum(s.column("goal"))
+    kept = decode_code(code_from_session(s, reconsent=False, include_data=False))
+    assert kept["goals"] == scored == decode_code(code_from_session(s))["goals"] and not kept["has_data"]
+    assert session_from_code(code_from_session(s, reconsent=False, include_data=False)).trials == []
 
 
 def test_session_restored_from_code_and_csv(tmp_path):

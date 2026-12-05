@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "analysis"))
 
 from pk.codec import encode_code                                  # noqa: E402
+from pk.reward import reward, reward_text                         # noqa: E402
 from pk.engine import Engine, make_schedule, practice_schedule    # noqa: E402
 from pk.kickers import make_kicker                                # noqa: E402
 from pk.rng import Mulberry32, fnv1a32, sub_seed                  # noqa: E402
@@ -127,10 +128,20 @@ def main():
         for kw in ({"completed": True, "reconsent": True, "changed": True, "read": 5, "dev": n != 150},
                    {"completed": True, "reconsent": True, "changed": False, "read": 0, "dev": False},
                    {"completed": True, "reconsent": False, "changed": False, "read": 7, "dev": False,
-                    "include_data": False}):
+                    "include_data": False},
+                   # 자료 사용에 동의하지 않은 사람의 코드: 판 기록 없이 총 골 수만 담는다
+                   {"completed": True, "reconsent": False, "changed": False, "read": 0, "dev": n != 150,
+                    "include_data": False, "goals": sum(1 for a, b in zip(shots, keepers) if a != b)}):
             data["codec"].append({"pid": pid, "n_quarters": 4, "n_per_quarter": n, "shots": lr(shots),
                                   "keepers": lr(keepers), "args": kw,
                                   "code": encode_code(pid, shots, keepers, 4, n, **kw)})
+    for pid, n, goals in (("KQ7M2XPA", 150, 0), ("KQ7M2XPA", 150, 600), ("DEVB6666", 7, 28)):
+        kw = {"completed": True, "reconsent": False, "changed": False, "read": 0, "dev": n != 150,
+              "include_data": False, "goals": goals}
+        data["codec"].append({"pid": pid, "n_quarters": 4, "n_per_quarter": n, "shots": "", "keepers": "", "args": kw,
+                              "code": encode_code(pid, [], [], 4, n, **kw)})
+
+    data["reward"] = [dict(reward(goals), text=reward_text(goals)) for goals in (0, 1, 67, 302, 333, 600)]
 
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=0, separators=(",", ":"))

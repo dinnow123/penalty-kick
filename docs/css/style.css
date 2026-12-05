@@ -178,6 +178,12 @@ p {
   color: var(--ink);
 }
 
+.notes .example {
+  display: block;
+  margin: 4px 0;
+  color: var(--ink);
+}
+
 .fine {
   margin: 10px 0 0;
   color: var(--ink-soft);
@@ -278,6 +284,62 @@ textarea::placeholder {
   color: rgba(255, 255, 255, 0.45);
 }
 
+/* 안내 화면: 동의한다는 말을 직접 치는 칸 */
+.typed-label {
+  display: block;
+  margin: 0 0 8px;
+  color: var(--ink-soft);
+  font-size: 15px;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.typed-label b {
+  color: var(--ink);
+}
+
+input.typed {
+  display: block;
+  width: 100%;
+  height: 52px;
+  margin: 0 0 10px;
+  padding: 0 14px;
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  border-radius: 12px;
+  outline: none;
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+  font: inherit;
+  font-size: 18px;
+  text-align: center;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+input.typed::placeholder {
+  color: rgba(255, 255, 255, 0.35);
+}
+
+input.typed:focus {
+  border-color: #ffffff;
+}
+
+input.typed.ok {
+  border-color: #8fe3ae;
+  background: rgba(143, 227, 174, 0.14);
+}
+
+/* 자판이 올라와 있는 동안에는 입력 칸과 버튼만 남긴다 */
+.screen.typing .fine {
+  display: none;
+}
+
+.screen.typing .actions {
+  padding-bottom: 12px;
+}
+
 .choices {
   display: flex;
   margin: 14px 0 0;
@@ -353,6 +415,24 @@ textarea::placeholder {
   display: block;
   font-size: 24px;
   line-height: 1.3;
+}
+
+.reward {
+  padding: 12px 10px;
+  border-radius: 14px;
+  background: var(--panel);
+  font-size: 16px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.reward span,
+.reward strong {
+  white-space: nowrap;
+}
+
+.reward strong {
+  font-size: 19px;
 }
 
 .code {

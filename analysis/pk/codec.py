@@ -1,23 +1,27 @@
 """결과 코드: 끝 화면에 보여 주는 문자열. 자동 저장이 실패해도 핵심 기록을 복구할 수 있다.
 
-담는 내용(버전 1)
-    바이트 0      버전(1)
+담는 내용
+    바이트 0      버전. 1 = 판 기록이 든 코드, 2 = 판 기록 없이 총 골 수만 든 코드
     바이트 1~5    참여자 ID(8글자 = 40비트)
     바이트 6      표시 비트: 1 완료, 2 재동의, 4 "골키퍼가 달라졌다" 예, 8·16·32 "읽는다고 느꼈나" 1~7(0 = 없음),
                   64 개발 모드, 128 판 기록 포함
     바이트 7      쿼터 수
     바이트 8      쿼터당 판수
-    (판 기록 포함일 때) 슛 방향 비트열, 골키퍼 방향 비트열 (판 순서대로, 1 = 오른쪽, 8판씩 한 바이트)
+    (버전 1, 판 기록 포함) 슛 방향 비트열, 골키퍼 방향 비트열 (판 순서대로, 1 = 오른쪽, 8판씩 한 바이트)
+    (버전 2) 본 경기에서 넣은 골의 합계 2바이트. 자료 사용에 동의하지 않은 사람의 코드다. 판 기록은 담지 않고,
+             보상(참여 보상 + 골 1개당)을 계산할 수 있게 총 골 수만 남긴다.
     마지막 4바이트 검사값(CRC32). 코드가 잘리거나 글자가 바뀌면 여기서 걸린다.
 
-글자는 헷갈리는 것(0/O, 1/I)을 뺀 32가지만 쓴다. 600판이면 261글자다.
+글자는 헷갈리는 것(0/O, 1/I)을 뺀 32가지만 쓴다. 600판이면 261글자, 판 기록이 없는 코드(버전 2)는 24글자다.
+게임 1.2.1까지는 판 기록이 없는 코드가 버전 1(골 수 없음, 21글자)이었다. 그 코드도 읽는다.
 """
 
 import zlib
 
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 LETTERS = ALPHABET[:24]          # ID 첫 글자는 글자만(스프레드시트가 숫자로 바꾸지 못하게)
-VERSION = 1
+VERSION = 1                      # 판 기록이 든 코드
+VERSION_TOTAL = 2                # 판 기록 없이 총 골 수만 든 코드
 PID_LENGTH = 8
 
 FLAG_COMPLETED = 1
@@ -94,15 +98,22 @@ def b32decode(text, strict=True):
     return bytes(out)
 
 
-def code_length(n_quarters, n_per_quarter, has_data=True):
-    """결과 코드의 글자 수."""
-    nbytes = 9 + (2 * ((n_quarters * n_per_quarter + 7) // 8) if has_data else 0) + 4
-    return (nbytes * 8 + 4) // 5
+def code_length(n_quarters, n_per_quarter, has_data=True, with_total=True):
+    """결과 코드의 글자 수. 판 기록이 없는 코드는 총 골 수가 든 것(버전 2)이 기본이고, with_total=False면 예전 것."""
+    if has_data:
+        extra = 2 * ((n_quarters * n_per_quarter + 7) // 8)
+    else:
+        extra = 2 if with_total else 0
+    return ((9 + extra + 4) * 8 + 4) // 5
 
 
 def encode_code(pid, shots, keepers, n_quarters, n_per_quarter, completed=True, reconsent=True,
-                changed=False, read=0, dev=False, include_data=True):
-    """결과 코드를 만든다. shots/keepers는 0/1 목록(판 순서대로)."""
+                changed=False, read=0, dev=False, include_data=True, goals=None):
+    """결과 코드를 만든다. shots/keepers는 0/1 목록(판 순서대로).
+
+    include_data=False면 판 기록을 담지 않는다. 이때 goals(본 경기에서 넣은 골의 합계)를 주면 그 수만 담은
+    버전 2 코드가 되고, 주지 않으면 예전 모양(버전 1, 골 수 없음)이 된다.
+    """
     total = n_quarters * n_per_quarter
     if not (0 < n_quarters <= 255 and 0 < n_per_quarter <= 255):
         raise ValueError("쿼터 수와 쿼터당 판수는 1~255여야 합니다")
@@ -118,7 +129,10 @@ def encode_code(pid, shots, keepers, n_quarters, n_per_quarter, completed=True, 
     flags |= read << FLAG_READ_SHIFT
     if dev:
         flags |= FLAG_DEV
-    body = bytearray([VERSION]) + pid_to_bytes(pid)
+    with_total = not include_data and goals is not None
+    if with_total and not 0 <= goals <= total:
+        raise ValueError("골 수는 0~%d이어야 합니다" % total)
+    body = bytearray([VERSION_TOTAL if with_total else VERSION]) + pid_to_bytes(pid)
     if include_data:
         if len(shots) != total or len(keepers) != total:
             raise ValueError("판 기록 길이가 %d이 아닙니다" % total)
@@ -126,6 +140,8 @@ def encode_code(pid, shots, keepers, n_quarters, n_per_quarter, completed=True, 
     body += bytes([flags, n_quarters, n_per_quarter])
     if include_data:
         body += pack_bits(shots) + pack_bits(keepers)
+    elif with_total:
+        body += goals.to_bytes(2, "big")
     body += zlib.crc32(bytes(body)).to_bytes(4, "big")
     return b32encode(bytes(body))
 
@@ -149,23 +165,33 @@ def decode_code(text):
     body, crc = raw[:-4], int.from_bytes(raw[-4:], "big")
     if zlib.crc32(body) != crc:
         raise ValueError("검사값이 맞지 않습니다. 코드가 잘렸거나 글자가 바뀌었습니다.")
-    if body[0] != VERSION:
-        raise ValueError("지원하지 않는 코드 버전입니다: %d" % body[0])
+    version = body[0]
+    if version not in (VERSION, VERSION_TOTAL):
+        raise ValueError("지원하지 않는 코드 버전입니다: %d" % version)
     pid = bytes_to_pid(body[1:6])
     flags, n_quarters, n_per_quarter = body[6], body[7], body[8]
     total = n_quarters * n_per_quarter
     has_data = bool(flags & FLAG_HAS_DATA)
-    shots = keepers = None
-    if has_data:
+    shots = keepers = goals = None
+    if version == VERSION_TOTAL:
+        if has_data or len(body) != 11:
+            raise ValueError("코드 길이가 맞지 않습니다.")
+        goals = int.from_bytes(body[9:11], "big")
+        if goals > total:
+            raise ValueError("코드에 든 골 수가 판수보다 많습니다.")
+    elif has_data:
         nbytes = (total + 7) // 8
         if len(body) != 9 + 2 * nbytes:
             raise ValueError("코드 길이가 판수와 맞지 않습니다.")
         shots = unpack_bits(body[9:9 + nbytes], total)
         keepers = unpack_bits(body[9 + nbytes:9 + 2 * nbytes], total)
+        goals = sum(1 for shot, keeper in zip(shots, keepers) if shot != keeper)
     elif len(body) != 9:
         raise ValueError("코드 길이가 맞지 않습니다.")
     return {
         "pid": pid,
+        "version": version,
+        "goals": goals,               # 본 경기에서 넣은 골의 합계(예전의 판 기록 없는 코드에서는 None)
         "completed": bool(flags & FLAG_COMPLETED),
         "reconsent": bool(flags & FLAG_RECONSENT),
         "changed": bool(flags & FLAG_CHANGED),
@@ -191,10 +217,10 @@ def find_codes(text):
     seen = set()
     i = 0
     while i + 21 <= len(cleaned):
-        if cleaned[i] == ALPHABET[0] and i + 15 <= len(cleaned):      # 버전 1은 항상 A로 시작한다
+        if cleaned[i] == ALPHABET[0] and i + 15 <= len(cleaned):      # 버전 1과 2는 항상 A로 시작한다
             head = b32decode(cleaned[i:i + 15], strict=False)
-            if head[0] == VERSION and head[7] and head[8]:
-                length = code_length(head[7], head[8], bool(head[6] & FLAG_HAS_DATA))
+            if head[0] in (VERSION, VERSION_TOTAL) and head[7] and head[8]:
+                length = code_length(head[7], head[8], bool(head[6] & FLAG_HAS_DATA), head[0] == VERSION_TOTAL)
                 candidate = cleaned[i:i + length]
                 if len(candidate) == length:
                     try:

@@ -17,6 +17,12 @@
   var REST_LOCK_MS = 2000;    // 쉬는 화면이 뜬 뒤 '계속'을 누를 수 있게 되기까지(연달아 누르던 손가락에 넘어가지 않게)
   var CHOICE_LOCK_MS = 3000;  // 설명 화면이 뜬 뒤 선택 버튼을 누를 수 있게 되기까지
   var CONFIRM_LOCK_MS = 1000; // 다시 묻는 버튼을 누를 수 있게 되기까지
+  var CONSENT_WORD = '동의합니다';   // 안내 화면의 입력 칸에 직접 쳐야 시작 버튼이 눌린다(띄어쓰기와 끝의 마침표는 보지 않는다)
+  var CONSENT_HINT = '입력하면 시작 버튼을 누를 수 있습니다.';
+  var CONSENT_DONE = '확인했습니다. 버튼을 눌러 시작해 주세요.';
+  var CONSENT_BLUR_MS = 600;  // 맞게 친 뒤 자판을 내리기까지(자판이 시작 버튼을 가리지 않게)
+  var CONSENT_POLL_MS = 250;  // 입력 칸을 쓰는 동안 글자를 다시 읽는 간격(조합 중인 글자를 알려 주지 않는 자판에 대비)
+  var KEYBOARD_MIN = 60;      // 화면이 이만큼(px) 넘게 가려지면 자판이 올라온 것으로 본다
   var DEV_TRIALS = 12;        // ?dev=1 일 때 쿼터당 판수
   var TEXT_LIMIT = 500;
   // 서버에 올리는 판 기록의 칸(이 순서대로 보낸다)
@@ -31,7 +37,7 @@
     '<p>이 게임은 학습심리학 수업의 실습 과제였어요. 시작할 때 말씀드리지 않은 것이 하나 있어요.</p>',
     '<ul>',
     '<li>일부 쿼터에서 골키퍼(컴퓨터)는 그때까지 찬 방향에서 버릇(패턴)을 찾아, 다음에 찰 것 같은 쪽으로 미리 몸을 날렸어요.</li>',
-    '<li>나머지 쿼터에서는 어느 쪽으로 차든 상관없이 정해진 비율로만 막았어요.</li>',
+    '<li>나머지 쿼터에서는 어느 쪽으로 차든 상관없이 정해진 비율로만 막았어요. 보상은 네 쿼터의 골을 모두 합쳐 계산해요.</li>',
     '<li>알아보려던 것은 “읽히지 않는 슛에만 골이 들어가면, 사람이 점점 읽히지 않게 차게 되는가”예요.</li>',
     '</ul>',
     '<p>미리 알면 차는 방식이 달라질 수 있어서 끝난 뒤에 말씀드려요. 너그럽게 이해해 주세요.</p>',
@@ -97,6 +103,9 @@
   var lineCount = 0;       // 손가락이 지나간 자리에 그리는 선의 번호(댈 때마다 새 선)
   var cur = null;          // 지금 판에 미리 정해 둔 것과 시각
   var awayFlag = false;    // 지난 판 뒤로 화면을 벗어났거나 멈춘 적이 있는가
+  var consentOk = false;   // 안내 화면의 입력 칸에 맞게 쳤는가
+  var consentBlur = 0;
+  var consentPoll = 0;
   var paused = false;
   var rotated = false;
   var restQuarter = 0;
@@ -342,6 +351,7 @@
     }
     var active = document.activeElement;
     if (active && active.blur && active !== document.body) active.blur();
+    fitToKeyboard();
     window.scrollTo(0, 0);
   }
 
@@ -360,8 +370,75 @@
     }, opt.instant ? 0 : ms);
   }
 
+  // ---------- 안내 화면: 동의한다는 말을 직접 치기 ----------
+
+  function consentTyped() {
+    var text = String(el.consentInput.value || '');
+    if (text.normalize) text = text.normalize('NFC');
+    text = text.replace(/[\s\u00A0\u200B-\u200D\u3000\uFEFF]/g, '').replace(/[.\u3002\uFF0E]+$/, '');
+    return text === CONSENT_WORD;
+  }
+
+  // 글자가 바뀔 때마다(조합 중에도) 본다. 맞으면 시작 버튼을 풀고 잠시 뒤 자판을 내린다.
+  function checkConsent() {
+    var ok = consentTyped();
+    if (ok === consentOk) return;
+    consentOk = ok;
+    el.btnConsent.disabled = !ok;
+    el.consentInput.className = ok ? 'typed ok' : 'typed';
+    el.consentHint.textContent = ok ? CONSENT_DONE : CONSENT_HINT;
+    window.clearTimeout(consentBlur);
+    if (ok) {
+      consentBlur = window.setTimeout(function () {
+        if (consentOk && document.activeElement === el.consentInput) el.consentInput.blur();
+      }, CONSENT_BLUR_MS);
+    }
+  }
+
+  function consentSoon() {
+    checkConsent();
+    window.setTimeout(checkConsent, 0);
+  }
+
+  // 자판이 화면 아래쪽을 가리기만 하는 브라우저(화면 틀은 그대로)에서도 입력 칸과 시작 버튼이 보이게,
+  // 입력 칸을 쓰는 동안에는 앱을 보이는 영역에 맞춘다. 자판이 올라올 때 화면 틀이 줄어드는 브라우저에서는 할 일이 없다.
+  function fitToKeyboard() {
+    var view = window.visualViewport;
+    var typing = shownScreen === 'intro' && document.activeElement === el.consentInput;
+    var full = document.documentElement.clientHeight || window.innerHeight;
+    if (typing && view && full - view.height > KEYBOARD_MIN) {
+      el.app.style.top = Math.round(view.offsetTop) + 'px';
+      el.app.style.bottom = 'auto';
+      el.app.style.height = Math.round(view.height) + 'px';
+    } else if (el.app.style.height) {
+      el.app.style.top = '';
+      el.app.style.bottom = '';
+      el.app.style.height = '';
+    }
+  }
+
+  function consentFocus(on) {
+    window.clearInterval(consentPoll);
+    if (on) {
+      consentPoll = window.setInterval(checkConsent, CONSENT_POLL_MS);
+      el.screens.intro.className = 'screen text typing';
+      fitToKeyboard();
+    } else {
+      checkConsent();
+      // 버튼을 누르는 중에 자리가 바뀌지 않게 조금 뒤에 되돌린다
+      window.setTimeout(function () {
+        if (document.activeElement !== el.consentInput) el.screens.intro.className = 'screen text';
+        fitToKeyboard();
+      }, 80);
+    }
+  }
+
   function showIntro() {
     show('intro');
+    if (opt.auto) {
+      el.consentInput.value = CONSENT_WORD;
+      checkConsent();
+    }
     autoClick(el.btnConsent);
   }
 
@@ -377,7 +454,7 @@
   function showRest(q) {
     restQuarter = q;
     el.restTitle.textContent = q + '쿼터 끝!';
-    el.restGoals.textContent = '골 ' + goals[q - 1] + '개';
+    el.restGoals.textContent = S.n + '번 중 ' + goals[q - 1] + '골';
     el.restText.textContent = q < Core.N_QUARTERS
       ? '잠깐 쉬어도 좋아요. 준비되면 계속을 눌러 주세요.'
       : '경기가 모두 끝났어요. 마지막으로 짧은 질문 세 개에 답해 주세요.';
@@ -388,16 +465,21 @@
 
   // ---------- 위쪽 표시줄 ----------
 
+  // 오른쪽 위: 이번 쿼터에 넣은 골 / 찬 횟수. 쿼터마다 0에서 다시 센다.
+  function tally(scored, kicks) {
+    return '골 ' + scored + ' / ' + kicks;
+  }
+
   function renderHud(q, done) {
     var i;
     if (mode === 'practice') {
       el.hudQuarter.textContent = '연습';
-      el.hudGoals.textContent = '골 ' + practice.goals;
+      el.hudGoals.textContent = tally(practice.goals, practice.i);
       el.bar.className = 'bar off';
       return;
     }
     el.hudQuarter.textContent = q + '쿼터';
-    el.hudGoals.textContent = '골 ' + goals[q - 1];
+    el.hudGoals.textContent = tally(goals[q - 1], done);
     el.bar.className = 'bar';
     for (i = 0; i < el.barFill.length; i++) {
       var share = i + 1 < q ? 1 : (i + 1 === q ? done / S.n : 0);
@@ -926,6 +1008,9 @@
     if (S.stage !== 'debrief') return;
     var shownGoals = goals.slice();
     var whole = S.startQ === 1 && rows.length === Core.N_QUARTERS * S.n;
+    var scored = 0;
+    for (var g = 0; g < shownGoals.length; g++) scored += shownGoals[g];
+    S.total = scored;         // 본 경기에서 넣은 골의 합계(보상 계산용). 기록을 빼도 이것만은 남긴다
     S.reconsent = agree ? 1 : 0;
     S.completed = 1;
     S.endedAt = Date.now();
@@ -941,9 +1026,9 @@
       }) : '';
       S.goals = shownGoals;
     } else {
-      // 쓰지 말라고 한 기록은 이 기기에서도 지우고, 참여를 마쳤다는 것만 담은 코드를 만든다
+      // 쓰지 말라고 한 기록은 이 기기에서도 지우고, 참여를 마쳤다는 것과 총 골 수(보상 계산용)만 담은 코드를 만든다
       S.code = Core.encodeCode(S.pid, [], [], Core.N_QUARTERS, S.n, {
-        completed: true, reconsent: false, changed: false, read: 0, dev: !!S.dev, includeData: false
+        completed: true, reconsent: false, changed: false, read: 0, dev: !!S.dev, includeData: false, goals: scored
       });
       S.answers = { how: '', changed: '', detail: '', read: 0 };
       S.goals = null;
@@ -961,7 +1046,7 @@
     var list = shownGoals || S.goals;
     var note = '';
     el.resultTitle.textContent = revisit ? '이미 참여를 마쳤어요' : '끝났어요. 수고하셨어요!';
-    if (S.reconsent === 0) note = '기록은 과제에 쓰지 않고 지웠어요. 아래 코드를 보내 주시면 기프티콘은 그대로 드려요.';
+    if (S.reconsent === 0) note = '기록은 과제에 쓰지 않고 지웠어요(보상 계산을 위해 총 골 수만 남겼어요). 아래 코드를 보내 주시면 보상은 똑같이 드려요.';
     else if (revisit) note = '한 번만 참여할 수 있어요. 결과 코드는 아래에 있어요.';
     el.resultNote.textContent = note;
     el.resultNote.hidden = !note;
@@ -976,6 +1061,15 @@
       el.resultGoals.innerHTML = html;
     }
     el.resultGoals.hidden = !list;
+    // 받을 보상: 총 골 수 → 참여 보상 + 골 보상 = 합계 (코드가 있을 때만)
+    var paid = !!S.code && typeof S.total === 'number';
+    if (paid) {
+      var r = Core.reward(S.total);
+      el.resultReward.innerHTML = '<span>' + S.total + '골 → ' + Core.won(r.base) + ' + ' + Core.won(r.bonus) + '</span> <strong>= ' +
+        Core.won(r.total) + '</strong>';
+    }
+    el.resultReward.hidden = !paid;
+    el.rewardCaption.hidden = !paid;
     el.resultCode.textContent = S.code || '(일부 쿼터만 진행해서 코드가 없어요)';
     el.btnCopy.disabled = !S.code;
     el.copyMsg.textContent = '';
@@ -1106,7 +1200,10 @@
     el.barFill = el.bar.querySelectorAll('b');
     el.tip = byId('practice-tip');
     el.devBadge = byId('dev-badge');
+    el.app = byId('app');
     el.btnConsent = byId('btn-consent');
+    el.consentInput = byId('consent-input');
+    el.consentHint = byId('consent-hint');
     el.btnResume = byId('btn-resume');
     el.readyTitle = byId('ready-title');
     el.readyText = byId('ready-text');
@@ -1129,6 +1226,8 @@
     el.resultTitle = byId('result-title');
     el.resultNote = byId('result-note');
     el.resultGoals = byId('result-goals');
+    el.resultReward = byId('result-reward');
+    el.rewardCaption = byId('reward-caption');
     el.resultCode = byId('result-code');
     el.btnCopy = byId('btn-copy');
     el.copyMsg = byId('copy-msg');
@@ -1139,9 +1238,26 @@
     el.rotate = byId('overlay-rotate');
 
     el.btnConsent.onclick = function () {
+      checkConsent();
+      if (!consentOk) return;
       el.btnConsent.disabled = true;
       begin();
     };
+    var typedEvents = ['input', 'change', 'keyup', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'];
+    for (var t = 0; t < typedEvents.length; t++) el.consentInput.addEventListener(typedEvents[t], consentSoon, false);
+    el.consentInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.keyCode === 13) {      // 자판의 완료(엔터)를 누르면 자판을 내린다
+        e.preventDefault();
+        consentSoon();
+        el.consentInput.blur();
+      }
+    }, false);
+    el.consentInput.addEventListener('focus', function () { consentFocus(true); }, false);
+    el.consentInput.addEventListener('blur', function () { consentFocus(false); }, false);
+    if (window.visualViewport && window.visualViewport.addEventListener) {
+      window.visualViewport.addEventListener('resize', fitToKeyboard, false);
+      window.visualViewport.addEventListener('scroll', fitToKeyboard, false);
+    }
     el.btnResume.onclick = function () {
       el.btnResume.disabled = true;
       resume();
@@ -1192,7 +1308,7 @@
     // 글 상자 밖을 누르면 자판을 내린다
     document.addEventListener('touchend', function (e) {
       var active = document.activeElement;
-      if (active && active.tagName === 'TEXTAREA' && e.target !== active) active.blur();
+      if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT') && e.target !== active) active.blur();
     }, false);
     // 자판이 내려간 뒤 화면이 밀려 올라간 채로 남지 않게 한다
     document.addEventListener('focusout', function () {
