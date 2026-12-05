@@ -1,0 +1,23 @@
+# 참여자 데이터와 분석 산출물 — 절대 커밋하지 않는다
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Node / 브라우저 테스트
+node_modules/
+test-results/
+playwright-report/
+
+# 개인 설정, 운영체제·편집기 파일
+.claude/settings.local.json
+.env
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
