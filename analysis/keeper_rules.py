@@ -42,9 +42,10 @@ RULES = [
     ("비례(느슨)", "차이² × 2 ≥ 횟수일 때만", {"min_chi": 0.5}),
     ("비례", "차이² ≥ 횟수일 때만(차이가 √횟수 이상)", {"min_chi": 1}),
     ("비례(엄격)", "차이² ≥ 횟수 × 2일 때만", {"min_chi": 2}),
+    ("검정 수준", "차이² ≥ 횟수 × 3.84일 때만(양측 5% 유의 수준에 해당. 선행 연구의 컴퓨터 상대가 쓴 수준)", {"min_chi": 3.84}),
 ]
 RULE_NAMES = [name for name, _, _ in RULES]
-CURRENT, PROPORTIONAL = "지금", "비례"
+CURRENT, PROPORTIONAL, TEST_LEVEL = "지금", "비례", "검정 수준"
 
 # 허점을 보는 전략: (이름, 종류, 옵션)
 EXPLOITS = [
@@ -231,7 +232,8 @@ def main(argv=None):
     for name, desc, _ in RULES:
         L.append("| %s | %s |" % (name, desc))
     L.append("")
-    L.append("'비례' 기준의 예: 9번 본 문맥이면 6:3부터, 75번 본 문맥이면 42:33부터, 150번이면 82:68부터 쓴다.\n")
+    L.append("'비례' 기준의 예: 9번 본 문맥이면 6:3부터, 75번 본 문맥이면 42:33부터, 150번이면 82:68부터 쓴다. "
+             "'검정 수준'은 9번이면 8:1부터, 75번이면 46:29부터, 150번이면 87:63부터 쓴다.\n")
 
     L.append("## 표 1. 지금 규칙에서 단순한 전략의 골 성공률: 첫 판부터 누적 대 최근 %d판\n" % w)
     L.append("| 전략 | P1 골키퍼(2쿼터) 누적 | P1 최근 %d판 | P3 골키퍼(3쿼터) 누적 | P3 최근 %d판 |" % (w, w))
@@ -290,7 +292,7 @@ def main(argv=None):
     L.append("")
 
     L.append("## 부록. 박자 패턴별 골 성공률(P1 상대 / P3 상대)\n")
-    shown = [(CURRENT, None), (CURRENT, w), ("차이 2", w), ("차이 3", w), (PROPORTIONAL, w)]
+    shown = [(CURRENT, None), (CURRENT, w), ("차이 2", w), ("차이 3", w), (PROPORTIONAL, w), (TEST_LEVEL, w)]
     L.append("| 패턴 | " + " | ".join("%s·%s" % (r, "누적" if x is None else "최근 %d" % x) for r, x in shown) + " |")
     L.append("|---|" + "---|" * len(shown))
     for pat in patterns:
