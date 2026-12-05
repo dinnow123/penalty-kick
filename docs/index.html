@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="robots" content="noindex, nofollow">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#10261a">
+<meta property="og:title" content="승부차기 게임">
+<meta property="og:description" content="왼쪽이나 오른쪽으로 차서 골을 넣어 보세요. 약 12분 걸려요.">
+<meta property="og:type" content="website">
+<title>승부차기</title>
+<link rel="stylesheet" href="css/style.css?v=1.0.0">
+</head>
+<body>
+<div id="app">
+
+  <section id="screen-intro" class="screen text" hidden>
+    <div class="card">
+      <h1>승부차기</h1>
+      <p class="lead">승부차기 게임이에요. 왼쪽이나 오른쪽으로 차서 골을 최대한 많이 넣어 보세요. 골키퍼는 컴퓨터예요.</p>
+      <ul class="notes">
+        <li><b>약 12분</b> 걸려요. 4쿼터로 나뉘어 있고, 쿼터 사이에 잠깐 쉴 수 있어요.</li>
+        <li>중간에 끊지 말고 <b>한 번에 끝까지</b> 해 주세요. 조용한 곳에서, 화면을 세로로 두고 해 주세요.</li>
+        <li>기록(어느 쪽으로 찼는지, 걸린 시간, 기기 종류)은 <b>수업 과제에만</b> 쓰고, 이름은 받지 않아요.</li>
+        <li>하다가 그만두고 싶으면 <b>언제든</b> 창을 닫으면 돼요.</li>
+        <li>끝나면 <b>결과 코드</b>가 나와요. 코드를 보내 주시면 스타벅스 기프티콘을 드려요.</li>
+      </ul>
+    </div>
+    <div class="actions">
+      <button id="btn-consent" class="btn" type="button">동의하고 시작하기</button>
+      <p class="fine">누르면 위 내용에 동의한 것으로 볼게요.</p>
+    </div>
+  </section>
+
+  <section id="screen-resume" class="screen text center" hidden>
+    <div class="card">
+      <h2>하던 경기가 있어요</h2>
+      <p>멈춘 곳부터 이어서 할게요.</p>
+    </div>
+    <div class="actions">
+      <button id="btn-resume" class="btn" type="button">이어 하기</button>
+    </div>
+  </section>
+
+  <section id="screen-play" class="screen play" data-phase="wait" hidden>
+    <header class="hud">
+      <div class="hud-row">
+        <span id="hud-quarter">1쿼터</span>
+        <span id="hud-goals">골 0</span>
+      </div>
+      <div class="bar" id="hud-bar"><i><b></b></i><i><b></b></i><i><b></b></i><i><b></b></i></div>
+    </header>
+    <div class="pitch" id="pitch">
+      <div class="grass" id="grass">
+        <div class="box big"></div>
+        <div class="spot" id="spot"></div>
+        <div class="split"></div>
+      </div>
+      <div class="goal" id="goal"><div class="flash" id="flash"></div></div>
+      <div class="keeper" id="keeper">
+        <svg viewBox="0 0 44 100" aria-hidden="true">
+          <line x1="12" y1="27" x2="4" y2="8" stroke="#f0a92b" stroke-width="7" stroke-linecap="round"/>
+          <line x1="32" y1="27" x2="40" y2="8" stroke="#f0a92b" stroke-width="7" stroke-linecap="round"/>
+          <circle cx="4" cy="6" r="5.2" fill="#ffffff"/>
+          <circle cx="40" cy="6" r="5.2" fill="#ffffff"/>
+          <line x1="17" y1="60" x2="14" y2="92" stroke="#1d2b33" stroke-width="8" stroke-linecap="round"/>
+          <line x1="27" y1="60" x2="30" y2="92" stroke="#1d2b33" stroke-width="8" stroke-linecap="round"/>
+          <rect x="10" y="21" width="24" height="38" rx="7" fill="#f0a92b"/>
+          <rect x="10" y="50" width="24" height="13" rx="5" fill="#1d2b33"/>
+          <circle cx="22" cy="11" r="8" fill="#e9c6a2"/>
+          <rect x="9" y="91" width="10" height="6" rx="3" fill="#f4f4f4"/>
+          <rect x="25" y="91" width="10" height="6" rx="3" fill="#f4f4f4"/>
+        </svg>
+      </div>
+      <div class="ball" id="ball">
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <circle cx="20" cy="20" r="18.5" fill="#ffffff" stroke="#1d2b33" stroke-width="2"/>
+          <polygon points="20,12 27.6,17.5 24.7,26.5 15.3,26.5 12.4,17.5" fill="#1d2b33"/>
+          <path d="M20 12V3 M27.6 17.5L36 14.5 M24.7 26.5L30 34 M15.3 26.5L10 34 M12.4 17.5L4 14.5" stroke="#1d2b33" stroke-width="2" fill="none"/>
+        </svg>
+      </div>
+      <div class="label" id="label"></div>
+      <div class="tip" id="practice-tip" hidden>화면 <b>왼쪽</b>을 누르면 왼쪽으로,<br><b>오른쪽</b>을 누르면 오른쪽으로 차요</div>
+      <div class="hint left">◀ 왼쪽</div>
+      <div class="hint right">오른쪽 ▶</div>
+      <div class="devbadge" id="dev-badge" hidden></div>
+    </div>
+  </section>
+
+  <section id="screen-ready" class="screen text center" hidden>
+    <div class="card">
+      <h2 id="ready-title">연습 끝!</h2>
+      <p id="ready-text">이제 진짜 경기를 시작해요. 골을 최대한 많이 넣어 보세요.</p>
+    </div>
+    <div class="actions">
+      <button id="btn-start" class="btn" type="button">1쿼터 시작</button>
+    </div>
+  </section>
+
+  <section id="screen-rest" class="screen text center" hidden>
+    <div class="card">
+      <h2 id="rest-title">1쿼터 끝!</h2>
+      <p class="big" id="rest-goals">골 0개</p>
+      <p id="rest-text">잠깐 쉬어도 좋아요. 준비되면 계속을 눌러 주세요.</p>
+    </div>
+    <div class="actions">
+      <button id="btn-continue" class="btn" type="button" disabled>계속</button>
+    </div>
+  </section>
+
+  <section id="screen-question" class="screen text" hidden>
+    <div class="card">
+      <p class="step" id="q-step">질문 1 / 3</p>
+      <h2 id="q-title"></h2>
+      <div id="q-body"></div>
+    </div>
+    <div class="actions">
+      <button id="btn-next" class="btn" type="button" disabled>다음</button>
+    </div>
+  </section>
+
+  <section id="screen-debrief" class="screen text" hidden>
+    <div class="card" id="debrief-body"></div>
+    <div class="actions">
+      <div id="debrief-choose">
+        <button id="btn-agree" class="btn" type="button">내 기록을 써도 좋아요</button>
+        <button id="btn-decline" class="btn secondary" type="button">내 기록은 빼 주세요</button>
+        <p class="fine">어느 쪽을 골라도 결과 코드가 나오고 기프티콘을 받을 수 있어요.</p>
+      </div>
+      <div id="debrief-confirm" hidden>
+        <p class="fine strong">기록을 빼면 바로 지워져서 되돌릴 수 없어요. 뺄까요?</p>
+        <button id="btn-decline-no" class="btn secondary" type="button">아니요, 돌아갈게요</button>
+        <button id="btn-decline-yes" class="btn secondary" type="button">네, 빼 주세요</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="screen-result" class="screen text" hidden>
+    <div class="card">
+      <h2 id="result-title">끝났어요. 수고하셨어요!</h2>
+      <p id="result-note" class="note" hidden></p>
+      <div id="result-goals" class="goals" hidden></div>
+      <p class="caption">결과 코드</p>
+      <div id="result-code" class="code"></div>
+      <button id="btn-copy" class="btn" type="button">코드 복사</button>
+      <p id="copy-msg" class="fine" aria-live="polite"></p>
+      <p id="result-text">이 코드를 복사해서 카톡으로 보내 주세요. 기프티콘을 보내 드릴게요. 코드를 보낸 뒤에는 창을 닫아도 돼요.</p>
+      <p id="dev-reset" class="fine" hidden><a href="#" id="link-reset">개발용: 처음부터 다시</a></p>
+    </div>
+  </section>
+
+  <div id="overlay-pause" class="overlay" hidden>
+    <h2>잠깐 멈췄어요</h2>
+    <p>준비되면 계속을 눌러 주세요.</p>
+    <button id="btn-unpause" class="btn" type="button">계속</button>
+  </div>
+
+  <div id="overlay-rotate" class="overlay" hidden>
+    <h2>화면을 세로로 돌려 주세요</h2>
+    <p>이 게임은 세로 화면에서 해요.</p>
+  </div>
+
+  <noscript><div class="overlay"><h2>자바스크립트를 켜 주세요</h2><p>이 게임은 자바스크립트가 켜져 있어야 해요.</p></div></noscript>
+</div>
+
+<script src="js/config.js?v=1.0.0"></script>
+<script src="js/core.js?v=1.0.0"></script>
+<script src="js/store.js?v=1.0.0"></script>
+<script src="js/stage.js?v=1.0.0"></script>
+<script src="js/app.js?v=1.0.0"></script>
+</body>
+</html>
