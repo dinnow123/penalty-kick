@@ -106,6 +106,12 @@ def main():
     window60 = {"P1": {"window": 60}, "P2": {"window": 60}, "P3": {"window": 60}}
     cases.append(engine_case("window60-switcher", "WNDC2222", kicker=make_kicker("switcher", seed=10), options=window60))
     cases.append(engine_case("window60-pattern", "WNDD3333", kicker=make_kicker("pattern_noisy", seed=11), options=window60))
+    # 근거가 충분할 때만 문맥을 쓰는 기준(차이² >= min_chi × 횟수). 게임의 기본값은 아니고, 옵션이 양쪽에서 같게 도는지만 본다.
+    chi1 = {"P1": {"min_chi": 1}, "P2": {"min_chi": 1}, "P3": {"min_chi": 1}}
+    for kind, pid in (("pattern", "CHAA2222"), ("alt60", "CHBB3333"), ("learner", "CHCC4444"), ("wsls80", "CHDD5555")):
+        cases.append(engine_case("chi1-" + kind, pid, kicker=make_kicker(kind, seed=fnv1a32(pid) % 1000), options=chi1))
+    mixed = {"P1": {"min_chi": 0.5, "min_margin": 2}, "P2": {"min_chi": 2}, "P3": {"min_chi": 0.5, "window": 90}}
+    cases.append(engine_case("chi-mixed-random", "CHEE6666", kicker=make_kicker("random", seed=12), options=mixed))
     data["engine"] = cases
 
     data["codec"] = []

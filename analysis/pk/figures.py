@@ -1,10 +1,11 @@
 """보고서용 그림. matplotlib만 쓴다(화면 없이 파일로 저장).
 
-    participant_page()   참여자별 한 장짜리 요약(학습 곡선, 쿼터 비교, 버릇 지표 표)
+    participant_page()   참여자별 한 장짜리 요약(학습 곡선, 쿼터별 주 지표와 받은 강화, 버릇 지표 표)
     group_figure()       참여자 전체를 한눈에 보는 보조 그림
 
-색은 예측기마다 고정한다(P1 파랑, P2 주황, P3 청록, K4 노랑, K5 분홍). 참여자의 행동 자체를
-나타내는 값(골 비율, LZ, 이어 찬 길이)은 무채색으로 그린다. 글자는 모두 무채색이고 색은 표식에만 쓴다.
+색은 예측기가 보는 문맥마다 고정한다(직전 1번 = 파랑: P1과 N1, 직전 2번 = 주황: P2, 직전 3번+결과 = 청록:
+P3와 N3, K4 노랑, K5 분홍). 참여자의 행동 자체를 나타내는 값(골 성공률, LZ, 이어 찬 길이)은 무채색으로 그린다.
+글자는 모두 무채색이고 색은 표식에만 쓴다.
 """
 
 import logging
@@ -19,9 +20,10 @@ from matplotlib import font_manager                  # noqa: E402
 from matplotlib.lines import Line2D                  # noqa: E402
 from matplotlib.patches import FancyBboxPatch, Rectangle   # noqa: E402
 
-from .analysis import LOGGED, QUARTER_NAMES, hit_rate       # noqa: E402
-from .report import (answers_text, integrity_text, pct, premise_text, shorten, table_rows,   # noqa: E402
-                     wrap)
+from .analysis import EXPLOITED, LOGGED, QUARTER_NAMES, hit_rate, verdict_text   # noqa: E402
+from .engine import PREDICTOR_WINDOW                         # noqa: E402
+from .report import (TABLE_RULES, answers_text, integrity_text, pct, premise_text, shorten,   # noqa: E402
+                     table_rows, wrap)
 
 SURFACE = "#ffffff"
 INK = "#191919"
@@ -31,9 +33,11 @@ AXIS = "#c2c2c2"
 NEUTRAL = "#666666"          # 참여자의 행동을 나타내는 선과 막대
 BAND = "#f1f1f1"             # 우연 범위, 강조 띠
 SERIES = {"P1": "#257de0", "P2": "#f47230", "P3": "#00b894", "K4": "#f2a600", "K5": "#ee7fac"}
+SERIES.update({"N1": SERIES["P1"], "N3": SERIES["P3"]})     # 같은 문맥을 보는 예측기는 같은 색
 SERIES_DESC = {"P1": "P1 (직전 1번)", "P2": "P2 (직전 2번)", "P3": "P3 (직전 3번+결과)",
                "K4": "K4 (직전 4번)", "K5": "K5 (직전 5번)"}
 KEEPER_QUARTER = {"P1": 2, "P3": 3}      # 그 예측기가 골키퍼였던 쿼터
+READING_QUARTERS = (2, 3)                # 골키퍼가 읽고 뛴 쿼터
 QUARTER_HEAD = {1: "1쿼터 · 기저선", 2: "2쿼터 · 수반 강화", 3: "3쿼터 · 조형", 4: "4쿼터 · 비수반 강화"}
 QUARTER_SUB = {1: "골키퍼: 선택과 무관", 2: "골키퍼: P1", 3: "골키퍼: P3", 4: "골키퍼: 선택과 무관"}
 FONT_CANDIDATES = ["NanumGothic", "NanumBarunGothic", "Noto Sans CJK KR", "Noto Sans KR", "Malgun Gothic",
@@ -207,13 +211,15 @@ def _goal_panel(ax, result):
     for q in quarters[1:]:
         first = min(b["block"] for b in blocks if b["q"] == q)
         ax.axvline(first - 0.5, color=AXIS, linewidth=0.8, zorder=1)
-    ax.set_ylabel("골 비율", fontsize=8)
+    ax.set_ylabel("골 성공률", fontsize=8)
     ax.set_xlabel("판 (%d판 블록의 끝)" % n_block, fontsize=7.5)
 
 
-def _quarter_panels(axes, result, names, lo, hi):
+def _quarter_panels(axes, result, names, lo, hi, labels_on=None):
+    """예측기마다 쿼터별 적중률과 95% 신뢰구간. labels_on: y축 눈금 글자를 적을 축(기본은 맨 왼쪽)."""
     qd = result["quarters"]
     quarters = sorted(qd)
+    labels_on = axes[0] if labels_on is None else labels_on
     for ax, name in zip(axes, names):
         color = SERIES[name]
         kq = KEEPER_QUARTER.get(name)
@@ -230,9 +236,31 @@ def _quarter_panels(axes, result, names, lo, hi):
         ax.set_xlim(0.45, 4.55)
         ax.set_xticks([1, 2, 3, 4])
         ax.set_title(name, fontsize=8.5, color=INK, loc="left", pad=4)
-        if ax is not axes[0]:
+        if ax is not labels_on:
             ax.set_yticklabels([])
-    axes[len(axes) // 2].set_xlabel("쿼터", fontsize=7.5)
+
+
+def _reinforce_panel(ax, result, lo, hi):
+    """받은 강화: 쿼터별 골 성공률과 95% 신뢰구간. 읽는 골키퍼의 쿼터에는 띠를 깔고, 파고든 쿼터는 겹동그라미로 표시한다."""
+    qd = result["quarters"]
+    quarters = sorted(qd)
+    reading = [q for q in READING_QUARTERS if q in qd]
+    if reading:
+        ax.axvspan(min(reading) - 0.42, max(reading) + 0.42, facecolor=BAND, edgecolor="none", zorder=0)
+    ax.axhline(0.5, color=AXIS, linewidth=0.8, zorder=1)
+    for q in quarters:
+        a, b = qd[q]["reinforce"]["ci"]
+        ax.plot([q, q], [a, b], color=NEUTRAL, linewidth=1.2, solid_capstyle="round", zorder=2, alpha=0.55)
+    marked_line(ax, quarters, [qd[q]["goal_rate"] for q in quarters], NEUTRAL)
+    style_axis(ax)
+    percent_axis(ax, lo, hi)
+    for q in reading:                         # 파고든 쿼터는 점에 테두리 동그라미를 하나 더 두른다
+        if qd[q]["reinforce"]["status"] == EXPLOITED:
+            ax.plot([q], [qd[q]["goal_rate"]], linestyle="none", marker="o", markersize=10.5, markerfacecolor="none",
+                    markeredgecolor=INK, markeredgewidth=1.0, zorder=5)
+    ax.set_xlim(0.45, 4.55)
+    ax.set_xticks([1, 2, 3, 4])
+    ax.set_title("골 성공률", fontsize=8.5, color=INK, loc="left", pad=4)
 
 
 def _lz_panel(ax, result):
@@ -253,8 +281,7 @@ def _lz_panel(ax, result):
     ax.set_yticklabels(["%.1f" % t for t in ticks])
     ax.set_xlim(0.45, 4.55)
     ax.set_xticks([1, 2, 3, 4])
-    ax.set_title("LZ 복잡도", fontsize=8.5, color=INK, loc="left", pad=4)
-    ax.set_xlabel("쿼터", fontsize=7.5)
+    ax.set_title("LZ 압축률", fontsize=8.5, color=INK, loc="left", pad=4)
 
 
 def _run_panels(axes, result):
@@ -296,83 +323,97 @@ def participant_page(result, path):
     n_block = result["blocks"][0]["n"]
 
     # 제목
-    fig.text(left, 0.976, "참여자 %s" % result["pid"], fontsize=15, color=INK, ha="left", va="top")
+    fig.text(left, 0.980, "참여자 %s" % result["pid"], fontsize=15, color=INK, ha="left", va="top")
     src = {"csv": "시트 기록", "code": "결과 코드에서 복원", "sim": "가짜 키커"}.get(result["source"], result["source"])
     n_total = sum(e["n"] for e in result["quarters"].values())
     goals = sum(e["goals"] for e in result["quarters"].values())
     sub = "%s · %d판 · 골 %d개 (%s)%s%s" % (
         src, n_total, goals, pct(goals / n_total), "" if result["complete"] else " · 미완료",
         " · " + shorten(result["label"], 60) if result["label"] else "")
-    fig.text(left, 0.955, sub, fontsize=8.5, color=INK2, ha="left", va="top")
+    fig.text(left, 0.959, sub, fontsize=8.5, color=INK2, ha="left", va="top")
 
-    # 학습 곡선과 골 비율
-    fig.text(left, 0.932, "학습 곡선: %d판 블록마다 예측기가 슛 방향을 맞힌 비율" % n_block,
-             fontsize=9.5, color=INK, ha="left", va="top")
-    fig.legend(handles=curve_legend_handles(n_block), loc="upper left", bbox_to_anchor=(left - 0.008, 0.921),
+    # 학습 곡선과 골 성공률
+    fig.text(left, 0.938, "학습 곡선: %d판 블록마다 골키퍼 쪽 예측기(최근 %d판으로 예측)가 슛 방향을 맞힌 비율"
+             % (n_block, PREDICTOR_WINDOW), fontsize=9.5, color=INK, ha="left", va="top")
+    fig.legend(handles=curve_legend_handles(n_block), loc="upper left", bbox_to_anchor=(left - 0.008, 0.927),
                ncol=4, frameon=False, fontsize=7.5, handlelength=2.0, columnspacing=1.5, borderpad=0.2,
                labelcolor=INK2, handletextpad=0.5)
-    ax_curve = fig.add_axes([left, 0.718, width, 0.150])
+    ax_curve = fig.add_axes([left, 0.756, width, 0.118])
     _curve_panel(ax_curve, result)
-    ax_goal = fig.add_axes([left, 0.642, width, 0.058])
+    ax_goal = fig.add_axes([left, 0.690, width, 0.048])
     _goal_panel(ax_goal, result)
 
-    # 쿼터별 적중률(예측기마다 작은 그림)과 LZ
-    names = ("P1", "P2", "P3", "K4", "K5")
-    fig.text(left, 0.594, "쿼터별 적중률과 95% 신뢰구간", fontsize=9.5, color=INK, ha="left", va="top")
-    fig.text(left + 0.262, 0.5925, "회색 띠: 그 예측기가 골키퍼였던 쿼터.  LZ 복잡도는 1이 무작위 수준, 회색 띠는 난수 수열의 95% 범위",
+    # 쿼터별 주 지표(N1, N3, LZ)와 받은 강화(골 성공률), 골키퍼 쪽 기록(P1, P3)
+    gap, spacer = 0.012, 0.047
+    w = (width - 2 * spacer - 3 * gap) / 6
+    xs = [left, left + w + gap, left + 2 * (w + gap) + spacer - gap]
+    x_right = xs[2] + w + spacer
+    xs += [x_right, x_right + w + gap, x_right + 2 * (w + gap)]
+    y_panel, h_panel = 0.528, 0.068
+    fig.text(left, 0.644, "주 지표: 쿼터별 N1 · N3 적중률과 LZ 압축률", fontsize=9.5, color=INK, ha="left", va="top")
+    fig.text(left, 0.628, "N1·N3은 쿼터마다 새로 배운 예측기. LZ의 띠는 난수 수열의 95% 범위",
              fontsize=7.5, color=INK2, ha="left", va="top")
-    vals = [v for q in result["quarters"].values() for name in names for v in q["ci"][name]]
+    fig.text(x_right, 0.644, "받은 강화와 골키퍼 쪽 기록", fontsize=9.5, color=INK, ha="left", va="top")
+    fig.text(x_right, 0.628, "띠: 골키퍼가 읽고 뛴 쿼터(2쿼터 P1, 3쿼터 P3).  겹동그라미: 파고듦",
+             fontsize=7.5, color=INK2, ha="left", va="top")
+    vals = [v for q in result["quarters"].values() for name in ("N1", "N3", "P1", "P3") for v in q["ci"][name]]
+    vals += [v for q in result["quarters"].values() for v in q["reinforce"]["ci"]]
     lo, hi = nice_range(vals, 0.3, 0.8)
-    gap = 0.012
-    w = (width - 0.055 - gap * 5) / 6
-    axes = [fig.add_axes([left + i * (w + gap), 0.490, w, 0.076]) for i in range(5)]
-    _quarter_panels(axes, result, names, lo, hi)
-    ax_lz = fig.add_axes([left + 5 * (w + gap) + 0.055, 0.490, w, 0.076])
-    _lz_panel(ax_lz, result)
+    axes = [fig.add_axes([x, y_panel, w, h_panel]) for x in xs]
+    _quarter_panels(axes[0:2], result, ("N1", "N3"), lo, hi)
+    _lz_panel(axes[2], result)
+    _reinforce_panel(axes[3], result, lo, hi)
+    _quarter_panels(axes[4:6], result, ("P1", "P3"), lo, hi, labels_on=False)
+    for ax in axes:
+        ax.set_xlabel("")
+    fig.text(left + width / 2, 0.504, "쿼터", fontsize=7.5, color=INK2, ha="center", va="top")
 
     # 이어 찬 길이의 분포
-    fig.text(left, 0.444, "같은 쪽을 이어 찬 길이의 분포", fontsize=9.5, color=INK, ha="left", va="top")
+    fig.text(left, 0.482, "같은 쪽을 이어 찬 길이의 분포", fontsize=9.5, color=INK, ha="left", va="top")
     n_q = len(result["quarters"])
     w4 = (width - gap * (n_q - 1)) / n_q
-    run_axes = [fig.add_axes([left + i * (w4 + gap), 0.352, w4, 0.064]) for i in range(n_q)]
+    run_axes = [fig.add_axes([left + i * (w4 + gap), 0.400, w4, 0.054]) for i in range(n_q)]
     _run_panels(run_axes, result)
-    fig.text(left + width / 2, 0.326, "이어 찬 길이(판)", fontsize=7.5, color=INK2, ha="center", va="top")
+    fig.text(left + width / 2, 0.377, "이어 찬 길이(판)", fontsize=7.5, color=INK2, ha="center", va="top")
 
     # 표
     rows, quarters = table_rows(result)
     header = ["쿼터별 지표"] + ["%d쿼터 %s" % (q, QUARTER_NAMES.get(q, "")) for q in quarters]
-    row_h = 0.0116
+    row_h = 0.0108
     table_h = row_h * (len(rows) + 1)
-    table_top = 0.306
+    table_top = 0.358
     ax_table = fig.add_axes([left, table_top - table_h, width, table_h])
     col_x = [0.0] + [0.36 + 0.64 * (i + 1) / len(quarters) for i in range(len(quarters))]
-    draw_table(ax_table, header, rows, col_x, ["left"] + ["right"] * len(quarters), size=7.6, rules=(1, 5, 7))
+    draw_table(ax_table, header, rows, col_x, ["left"] + ["right"] * len(quarters), size=7.5, rules=TABLE_RULES)
 
     # 아래 설명
-    y = table_top - table_h - 0.011
-    line_h = 0.0108
-    notes = ["* 50%와 다름(양측 이항 검정 p<.05). LZ의 *는 같은 길이 난수 수열 1,000개의 95% 범위를 벗어남. "
-             "N1·N3은 그 쿼터 기록만으로 새로 배운 예측기(직전 1번 / 직전 3번+결과).",
-             premise_text(result)]
-    if result.get("note"):
-        notes.append("자동 판정(참고용): " + result["note"])
+    y = table_top - table_h - 0.010
+    line_h = 0.0106
+    paragraphs = [["* 50%와 다름(양측 이항 검정 p<.05). LZ의 *는 같은 길이 난수 수열 1,000개의 95% 범위 밖. N1·N3은 그 쿼터 기록만으로 "
+                   "새로 배운 예측기, P1~P3·K4·K5는 최근 " + str(PREDICTOR_WINDOW) + "판으로 예측한 기록. 구분: 읽는 골키퍼의 쿼터에서 골 성공률이 "
+                   "50%보다 뚜렷이(단측 p<.05) 높으면 파고듦, 낮으면 읽힘."],
+                  [premise_text(result)]]
+    if result.get("verdicts"):
+        notes = [verdict_text(v, values=False) for v in result["verdicts"]]
+        paragraphs.append(["자동 판정(참고용) · " + notes[0]] + notes[1:])
     ans = answers_text(result["meta"])
     if ans:
-        notes.append("질문 답변 — " + ans)
-    notes.append("기록 검증: " + integrity_text(result))
+        paragraphs.append(["질문 답변 — " + ans])
+    paragraphs.append(["기록 검증: " + integrity_text(result)])
     lines = []
-    for note in notes:
-        if note:
-            lines.extend(wrap(note, 122))
-            lines.append(None)                       # 문단 사이 간격
-    budget = y - 0.014
+    for para in paragraphs:
+        for text in para:
+            if text:
+                lines.extend(wrap(text, 138))
+        lines.append(None)                           # 문단 사이 간격
+    budget = y - 0.012
     for line in lines:
         need = 0.003 if line is None else line_h
         if budget < need:
-            fig.text(right, y + line_h, "… (전체 내용은 report.md)", fontsize=7.4, color=INK2, ha="right", va="top")
+            fig.text(right, y + line_h, "… (전체 내용은 report.md)", fontsize=7.3, color=INK2, ha="right", va="top")
             break
         if line is not None:
-            fig.text(left, y, line, fontsize=7.4, color=INK2, ha="left", va="top")
+            fig.text(left, y, line, fontsize=7.3, color=INK2, ha="left", va="top")
         y -= need
         budget -= need
     fig.savefig(path, dpi="figure")
@@ -383,12 +424,12 @@ def participant_page(result, path):
 # ---------- 참여자 전체(보조) ----------
 
 GROUP_PANELS = (
-    ("P1", "P1 적중률", lambda r, q: hit_rate(r, q, "P1")),
-    ("P3", "P3 적중률", lambda r, q: hit_rate(r, q, "P3")),
-    ("K5", "K5 적중률", lambda r, q: hit_rate(r, q, "K5")),
+    ("N1", "N1 적중률 (주 지표)", lambda r, q: hit_rate(r, q, "N1")),
+    ("N3", "N3 적중률 (주 지표)", lambda r, q: hit_rate(r, q, "N3")),
+    (None, "LZ 압축률 (주 지표, 무작위=1)", lambda r, q: r["quarters"][q]["lz"]["norm"]),
+    ("goal", "골 성공률 (받은 강화)", lambda r, q: r["quarters"][q]["goal_rate"]),
     (None, "직전과 반대로 찬 비율", lambda r, q: r["quarters"][q]["alt"]),
-    (None, "골 비율", lambda r, q: r["quarters"][q]["goal_rate"]),
-    (None, "LZ 복잡도 (무작위=1)", lambda r, q: r["quarters"][q]["lz"]["norm"]),
+    ("K5", "K5 적중률 (보조)", lambda r, q: hit_rate(r, q, "K5")),
 )
 
 
@@ -401,7 +442,7 @@ def group_figure(results, path):
     fig = plt.figure(figsize=(8.27, 5.9), dpi=DPI)
     fig.text(0.07, 0.965, "참여자 전체 요약 (%d명): 쿼터에 따른 변화" % len(results), fontsize=12, color=INK,
              ha="left", va="top")
-    fig.text(0.07, 0.925, "가는 선은 참여자 한 명, 굵은 선은 평균. 회색 띠는 그 예측기가 골키퍼였던 쿼터.",
+    fig.text(0.07, 0.925, "가는 선은 참여자 한 명, 굵은 선은 평균. 골 성공률의 회색 띠는 골키퍼가 읽고 뛴 쿼터(2·3쿼터).",
              fontsize=8, color=INK2, ha="left", va="top")
     quarters = [1, 2, 3, 4]
     for i, (name, title, fn) in enumerate(GROUP_PANELS):
@@ -423,9 +464,8 @@ def group_figure(results, path):
             lo, hi = nice_range(flat, 0.3, 0.8)
             percent_axis(ax, lo, hi)
             ax.axhline(0.5, color=AXIS, linewidth=0.8, zorder=1)
-        kq = KEEPER_QUARTER.get(name)
-        if kq:
-            ax.axvspan(kq - 0.42, kq + 0.42, facecolor=BAND, edgecolor="none", zorder=0)
+        if name == "goal":
+            ax.axvspan(READING_QUARTERS[0] - 0.42, READING_QUARTERS[-1] + 0.42, facecolor=BAND, edgecolor="none", zorder=0)
         for row in per:
             ax.plot(quarters, row, color="#b5b5b5", linewidth=1.0, solid_capstyle="round", zorder=2)
         mean = [sum(row[j] for row in per) / len(per) for j in range(4)]

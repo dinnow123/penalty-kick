@@ -69,6 +69,8 @@
     this.useOutcome = !!useOutcome;
     this.window = options.window || 0;
     this.minMargin = options.minMargin || options.min_margin || 1;
+    // 근거가 충분할 때만 그 문맥을 쓰는 기준: 차이² >= minChi × 횟수 (0이면 끔). Python의 min_chi와 같다.
+    this.minChi = options.minChi || options.min_chi || 0;
     this.rng = new Mulberry32(seed);
     this.levels = [];
     for (var j = k; j >= 0; j--) this.levels.push([j, this.useOutcome]);
@@ -115,8 +117,13 @@
       var table = this.counts[li];
       var left = table[2 * key];
       var right = table[2 * key + 1];
-      if (left - right >= this.minMargin) return [0, li];
-      if (right - left >= this.minMargin) return [1, li];
+      var diff = left - right;
+      var side = 0;
+      if (diff < 0) {
+        diff = -diff;
+        side = 1;
+      }
+      if (diff >= this.minMargin && diff * diff >= this.minChi * (left + right)) return [side, li];
     }
     return [this.rng.bit(), this.levels.length];
   };

@@ -13,7 +13,8 @@
     summary.csv                전체 요약 표(참여자 한 명이 한 줄)
     quarters.csv               쿼터별 기록 표(학습 일지용)
     blocks.csv                 30판 블록별 적중률
-    comparisons.csv            쿼터 비교
+    comparisons.csv            쿼터 비교(적중률과 LZ 압축률)
+    premise.csv                1쿼터 전제 확인(참여자별 결과와 전체를 합친 결과)
     participant_<ID>.png       참여자별 한 장 요약
     group.png                  참여자 전체 그림(보조)
 
@@ -30,8 +31,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from pk.analysis import analyze_session, group_summary              # noqa: E402
 from pk.dataset import load_dataset                                 # noqa: E402
-from pk.report import (block_table, build_report, comparison_table, quarter_table,   # noqa: E402
-                       summary_table, write_csv)
+from pk.report import (block_table, build_report, comparison_table, premise_table,   # noqa: E402
+                       quarter_table, summary_table, write_csv)
 
 
 def main(argv=None):
@@ -80,6 +81,8 @@ def main(argv=None):
                 flags.append("시트와 결과 코드가 다름")
             print("  분석 %s (%d판)%s" % (s.pid, len(s.trials), " ← 확인 필요: " + ", ".join(flags) if flags else ""))
     group = group_summary(results)
+    for pid, q, goals, n, p in group["exploited"]:
+        print("  골키퍼를 파고든 경우: %s %d쿼터 (골 %d/%d, p=%.4f)" % (pid, q, goals, n, p))
 
     figures = {}
     if not args.no_figures:
@@ -99,6 +102,7 @@ def main(argv=None):
     write_csv(os.path.join(args.out, "quarters.csv"), *quarter_table(results))
     write_csv(os.path.join(args.out, "blocks.csv"), *block_table(results))
     write_csv(os.path.join(args.out, "comparisons.csv"), *comparison_table(results))
+    write_csv(os.path.join(args.out, "premise.csv"), *premise_table(results, group))
     inputs = [("판 기록", args.trials), ("세션 기록", args.sessions), ("결과 코드", args.codes)]
     with open(os.path.join(args.out, "report.md"), "w", encoding="utf-8") as f:
         f.write(build_report(results, data, group, inputs, figures))

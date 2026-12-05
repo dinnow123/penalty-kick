@@ -13,6 +13,11 @@ def rate(values):
 
 
 def binom_pmf(k, n, p=0.5):
+    if p == 0.5:
+        return math.comb(n, k) / (1 << n)          # 정수 나눗셈이라 판수가 많아도(여러 사람을 합쳐도) 넘치지 않는다
+    if n > 500:
+        return math.exp(math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+                        + k * math.log(p) + (n - k) * math.log(1 - p))
     return math.comb(n, k) * (p ** k) * ((1 - p) ** (n - k))
 
 
@@ -189,13 +194,15 @@ def lz_reference(n, n_ref=1000, seed=20261205):
 def lz_normalized(seq, n_ref=1000, seed=20261205):
     """LZ 복잡도를 같은 길이의 난수 수열 평균으로 나눈 값(1 근처면 무작위 수준, 작을수록 규칙적).
 
-    pct는 난수 수열 가운데 이 수열보다 복잡도가 낮거나 같은 것의 비율.
+    pct는 난수 수열 가운데 이 수열보다 복잡도가 낮거나 같은 것의 비율. ref_lo~ref_hi는 난수 수열의 95% 범위,
+    ref_sd는 난수 수열끼리의 표준편차(정규화한 값 기준).
     """
     ref = lz_reference(len(seq), n_ref, seed)
     c = lz76(seq)
     mean = sum(ref) / len(ref)
-    return {"c": c, "norm": c / mean, "pct": sum(1 for r in ref if r <= c) / len(ref),
-            "ref_mean": mean, "ref_lo": ref[int(0.025 * len(ref))] / mean,
+    sd = math.sqrt(sum((r - mean) ** 2 for r in ref) / len(ref)) / mean
+    return {"c": c, "norm": c / mean, "pct": sum(1 for r in ref if r <= c) / len(ref), "n_ref": len(ref),
+            "ref_mean": mean, "ref_sd": sd, "ref_lo": ref[int(0.025 * len(ref))] / mean,
             "ref_hi": ref[int(0.975 * len(ref)) - 1] / mean}
 
 
@@ -236,6 +243,8 @@ def shuffle_test(shots, goals, specs, observed, n_shuffle=1000, seed=20261205):
         obs = observed[name]
         out[name] = {
             "observed": obs,
+            "n": len(shots),
+            "null": null[name],            # 섞은 회차 순서 그대로(여러 사람을 합칠 때 같은 회차끼리 묶는다)
             "null_mean": sum(dist) / len(dist),
             "null_95": dist[int(0.95 * len(dist)) - 1],
             "p": (1 + sum(1 for v in dist if v >= obs - 1e-12)) / (len(dist) + 1),
