@@ -19,19 +19,12 @@ try {
   process.exit(2);
 }
 const { chromium, devices } = playwright;
-const http = require('http');
 const fs = require('fs');
-const path = require('path');
 
 const { loadServer, startEndpoint } = require('./fake_sheets.js');
+// docs/ 를 내보내는 서버. 주소를 주면 설정 파일의 저장 주소를 그 주소로, 안 주면 빈 값으로 바꿔서 내보낸다.
+const { VERSION, serveGame: serve } = require('./site.js');
 
-const ROOT = path.join(__dirname, '..', 'docs');
-const CONFIG_TEXT = fs.readFileSync(path.join(ROOT, 'js', 'config.js'), 'utf8');
-const VERSION = /version: '([^']+)'/.exec(CONFIG_TEXT)[1];
-const TYPES = {
-  '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8'
-};
 const PHONE = devices['iPhone 13'];
 const VIEW = { width: 390, height: 664 };
 // 설명 화면 전에는 화면에 나오면 안 되는 낱말
@@ -48,33 +41,6 @@ const timing = {};
 
 function check(scenario, name, ok, detail) {
   results.push({ scenario: scenario, name: name, ok: !!ok, detail: detail === undefined ? '' : String(detail) });
-}
-
-// docs/ 를 그대로 내보낸다. address를 주면 설정 파일의 저장 주소만 그 주소로 바꿔서 내보낸다.
-function serve(address) {
-  return new Promise(function (resolve) {
-    const server = http.createServer(function (req, res) {
-      let p = decodeURIComponent(req.url.split('?')[0]);
-      if (p === '/') p = '/index.html';
-      const file = path.normalize(path.join(ROOT, p));
-      if (file.indexOf(ROOT) !== 0 || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
-        res.writeHead(404);
-        res.end('없음');
-        return;
-      }
-      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-      if (address && p === '/js/config.js') {
-        const text = CONFIG_TEXT.replace(/endpoint: '[^']*'/, "endpoint: '" + address + "'");
-        if (text.indexOf(address) < 0) throw new Error('설정 파일에서 endpoint 자리를 찾지 못함');
-        res.end(text);
-        return;
-      }
-      res.end(fs.readFileSync(file));
-    });
-    server.listen(0, '127.0.0.1', function () {
-      resolve(server);
-    });
-  });
 }
 
 // ---------- 도우미 ----------
