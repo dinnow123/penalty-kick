@@ -55,6 +55,18 @@ def _median(values):
     return st.median(values) if values else None
 
 
+def play_timing(trials):
+    """경기에 걸린 시간: 첫 판이 화면에 나온 때부터 마지막 판을 찬 때까지(ms), 멈춘 뒤 찬 판의 수.
+
+    시각이 없는 기록(결과 코드에서 되살린 것)이면 None.
+    """
+    shown = [r.get("shown_ms") for r in trials]
+    touch = [r.get("touch_ms") for r in trials]
+    if not trials or shown[0] is None or touch[-1] is None:
+        return None
+    return {"play_ms": touch[-1] - shown[0], "away_trials": sum(1 for r in trials if r.get("away"))}
+
+
 def reinforcement(goals, modes, q):
     """그 쿼터에 실제로 받은 강화의 양. goals는 판마다 골(1)/선방(0), modes는 판마다 골키퍼를 정한 방식.
 
@@ -169,7 +181,8 @@ def analyze_session(session, n_shuffle=1000, n_lz_ref=1000, n_read_ref=None):
     result = {"pid": session.pid, "title": session.title(), "source": session.source,
               "label": session.label, "n_per_quarter": n, "complete": session.complete,
               "dev": session.dev, "meta": dict(session.meta), "integrity": check_integrity(session),
-              "quarters": {}, "blocks": [], "comparisons": [], "q1_shuffle": None, "n_read_ref": n_read_ref}
+              "quarters": {}, "blocks": [], "comparisons": [], "q1_shuffle": None, "n_read_ref": n_read_ref,
+              "timing": play_timing(session.trials)}
 
     index = {}
     for i, r in enumerate(session.trials):

@@ -234,6 +234,109 @@ def answers_text(meta, limit=150):
     return "   ".join(parts)
 
 
+def device_text(meta):
+    """세션 기록의 기기 정보를 짧은 글로(없으면 빈 글). 예: '아이폰 · 카톡 안, 화면 390×844', '컴퓨터(Mac) · Chrome, 화면 1470×956'."""
+    ua = str(meta.get("ua") or "")
+    if not ua:
+        return ""
+    if "iPad" in ua:
+        kind = "아이패드"
+    elif "iPhone" in ua:
+        kind = "아이폰"
+    elif "Android" in ua:
+        kind = "안드로이드 폰" if "Mobile" in ua else "안드로이드 태블릿"
+    elif "Macintosh" in ua:
+        # 아이패드의 사파리는 Mac처럼 자신을 밝히기도 해서, Mac용 크롬·엣지·파이어폭스가 아니면 둘 다 적는다
+        kind = "컴퓨터(Mac)" if any(b in ua for b in ("Chrome/", "Firefox/", "Edg/")) else "Mac 또는 아이패드"
+    elif "Windows" in ua:
+        kind = "컴퓨터(Windows)"
+    elif "Linux" in ua or "CrOS" in ua:
+        kind = "컴퓨터(그 밖)"
+    else:
+        kind = "알 수 없는 기기"
+    inapp = str(meta.get("inapp") or "")
+    if inapp == "kakaotalk":
+        browser = "카톡 안"
+    elif inapp:
+        browser = "%s 안" % inapp
+    elif "SamsungBrowser/" in ua:
+        browser = "삼성 인터넷"
+    elif "Edg/" in ua or "EdgA/" in ua or "EdgiOS/" in ua:
+        browser = "Edge"
+    elif "CriOS/" in ua or "Chrome/" in ua:
+        browser = "Chrome"
+    elif "FxiOS/" in ua or "Firefox/" in ua:
+        browser = "Firefox"
+    elif "Safari/" in ua:
+        browser = "Safari"
+    else:
+        browser = "브라우저 모름"
+    text = "%s · %s" % (kind, browser)
+    try:
+        w, h = int(float(meta.get("screen_w"))), int(float(meta.get("screen_h")))
+        if w and h:
+            text += ", 화면 %d×%d" % (w, h)
+    except (TypeError, ValueError):
+        pass
+    return text
+
+
+def _minutes(ms):
+    sec = int(round(ms / 1000.0))
+    return "%d분 %02d초" % (sec // 60, sec % 60)
+
+
+def _iso_ms(text):
+    try:
+        t = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t.timestamp() * 1000
+
+
+def progress_text(result):
+    """진행 기록: 기기, 걸린 시간, 멈춘 횟수, 이어 한 횟수(세션 기록이 없으면 빈 글)."""
+    meta, timing = result["meta"], result.get("timing")
+    parts = []
+    device = device_text(meta)
+    if device:
+        parts.append("기기: %s" % device)
+    start, end = _iso_ms(meta.get("started_at") or ""), _iso_ms(meta.get("ended_at") or "")
+    spans = []
+    if start is not None and end is not None and end > start:
+        spans.append("동의하고 시작한 때부터 마지막 선택까지 %s" % _minutes(end - start))
+    if timing:
+        spans.append("첫 판부터 마지막 판까지 %s" % _minutes(timing["play_ms"]))
+    if spans:
+        parts.append("걸린 시간: " + ", ".join(spans))
+    counts = []
+    if str(meta.get("n_away", "")).strip() != "":
+        counts.append("멈춤 %s번" % _int_text(meta["n_away"]))
+    if str(meta.get("resumed", "")).strip() != "":
+        counts.append("이어 하기 %s번" % _int_text(meta["resumed"]))
+    if counts:
+        parts.append(", ".join(counts))
+    return " · ".join(parts)
+
+
+def session_time_cells(result):
+    """요약 CSV의 진행 칸: 기기, 동의~마지막 선택(분), 첫 판~마지막 판(분), 멈춘 횟수, 이어 한 횟수."""
+    meta, timing = result["meta"], result.get("timing")
+    start, end = _iso_ms(meta.get("started_at") or ""), _iso_ms(meta.get("ended_at") or "")
+    whole = round((end - start) / 60000.0, 1) if start is not None and end is not None and end > start else ""
+    play = round(timing["play_ms"] / 60000.0, 1) if timing else ""
+    away = _int_text(meta["n_away"]) if str(meta.get("n_away", "")).strip() != "" else ""
+    resumed = _int_text(meta["resumed"]) if str(meta.get("resumed", "")).strip() != "" else ""
+    return [device_text(meta), whole, play, away, resumed]
+
+
+def _int_text(value):
+    try:
+        return "%d" % int(float(value))
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def integrity_text(result):
     integ = result["integrity"]
     text = ("골키퍼 규칙과 예측기 기록이 다시 계산한 값과 모두 일치" if integ["ok"] else
@@ -278,7 +381,8 @@ def summary_table(results):
     for name in PREMISE:
         header += ["1쿼터 %s 이항 p" % name, "1쿼터 %s 순서 섞기 p" % name]
     header += ["1쿼터 LZ와 난수 범위", "1쿼터 종합 p(순서 섞기 기준)", "어떻게 찼나", "골키퍼가 달라졌다고 느꼈나", "언제 어떻게",
-               "읽는다고 느낀 정도(1~7)", "자동 판정(참고용)", "기록 검증"]
+               "읽는다고 느낀 정도(1~7)", "자동 판정(참고용)", "기록 검증",
+               "기기", "동의~마지막 선택(분)", "첫 판~마지막 판(분)", "멈춘 횟수", "이어 한 횟수"]
     rows = []
     for r in results:
         qd = r["quarters"]
@@ -312,6 +416,7 @@ def summary_table(results):
         row += [lz_where(qd[1]) if 1 in qd else "", round(sh_family["p"], 4) if sh_family else "",
                 meta.get("q_how", ""), meta.get("q_changed", ""),
                 meta.get("q_changed_detail", ""), meta.get("q_read", ""), r.get("note", ""), integrity_text(r)]
+        row += session_time_cells(r)
         rows.append(row)
     return header, rows
 
@@ -569,6 +674,9 @@ def _person_block(out, r, figures, heading):
     ans = answers_text(r["meta"], limit=None)
     if ans:
         out.append("- 질문 답변 — %s" % ans)
+    text = progress_text(r)
+    if text:
+        out.append("- 진행 — %s" % text)
     text = premise_text(r)
     if text:
         out.append("- %s" % text)

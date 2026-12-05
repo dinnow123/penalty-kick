@@ -700,3 +700,34 @@ def test_wrap_and_shorten():
     assert "".join(wrap("띄어쓰기없이아주길게이어지는답변" * 4, 20)) == "띄어쓰기없이아주길게이어지는답변" * 4
     assert shorten("짧은 글", 20) == "짧은 글"
     assert shorten("아주 아주 아주 긴 글입니다", 12).endswith("…") and text_width(shorten("아주 아주 아주 긴 글입니다", 12)) <= 12
+
+
+def test_device_and_progress_text():
+    """보고서의 '진행' 줄: 기기, 걸린 시간, 멈춘 횟수, 이어 한 횟수. 시각이 없는 기록(결과 코드만)에는 시간이 없다."""
+    from pk.analysis import play_timing
+    from pk.report import device_text, progress_text, session_time_cells
+    kakao = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) " \
+            "Version/18.0 Mobile/15E148 Safari/604.1 KAKAOTALK/26.10.2 (INAPP)"
+    mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) " \
+          "Chrome/148.0.0.0 Safari/537.36"
+    android = "Mozilla/5.0 (Linux; Android 14; SM-S918N) AppleWebKit/537.36 (KHTML, like Gecko) " \
+              "SamsungBrowser/25.0 Chrome/121.0.0.0 Mobile Safari/537.36"
+    assert device_text({"ua": kakao, "inapp": "kakaotalk", "screen_w": "390", "screen_h": "844"}) == \
+        "아이폰 · 카톡 안, 화면 390×844"
+    assert device_text({"ua": mac, "screen_w": "1470.0", "screen_h": "956"}) == "컴퓨터(Mac) · Chrome, 화면 1470×956"
+    assert device_text({"ua": android}) == "안드로이드 폰 · 삼성 인터넷"
+    assert device_text({"ua": mac.replace("Chrome/148.0.0.0 ", "Version/18.0 ")}) == "Mac 또는 아이패드 · Safari"
+    assert device_text({}) == ""
+
+    trials = [{"shown_ms": 19634, "touch_ms": 21961, "away": 0}, {"shown_ms": 30000, "touch_ms": 893948, "away": 1}]
+    timing = play_timing(trials)
+    assert timing == {"play_ms": 893948 - 19634, "away_trials": 1}
+    assert play_timing([{"shown_ms": None, "touch_ms": None}]) is None
+    meta = {"ua": mac, "started_at": "2026-12-05T14:13:15.243Z", "ended_at": "2026-12-05T14:30:02.699Z",
+            "n_away": "1", "resumed": "0"}
+    text = progress_text({"meta": meta, "timing": timing})
+    assert text == ("기기: 컴퓨터(Mac) · Chrome · 걸린 시간: 동의하고 시작한 때부터 마지막 선택까지 16분 47초, "
+                    "첫 판부터 마지막 판까지 14분 34초 · 멈춤 1번, 이어 하기 0번")
+    assert session_time_cells({"meta": meta, "timing": timing}) == ["컴퓨터(Mac) · Chrome", 16.8, 14.6, "1", "0"]
+    assert progress_text({"meta": {}, "timing": None}) == ""
+    assert session_time_cells({"meta": {}, "timing": None}) == ["", "", "", "", ""]
