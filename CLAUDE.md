@@ -454,6 +454,7 @@ python tools/publish_game.py ../kickgame       # 게임 파일(docs/)만 공개�
 - 공개용 저장소 `dinnow123/kickgame`: 사용자가 Public으로, README 없이 만들었다(Claude가 만드는 것은 GitHub가 거절했다: `gh api user/repos` → 403 "Resource not accessible by integration"). 설명은 비어 있다. 브랜치는 `gh-pages` 하나이고, 이 브랜치에 처음 올리자 Pages가 저절로 켜졌다(사용자가 설정에서 누른 것은 없다. `gh api repos/dinnow123/kickgame`의 `has_pages`가 true). Pages 설정을 읽고 바꾸는 API와 저장소의 공개 범위를 바꾸는 일은 이 작업 환경에서 할 수 없다.
 - 올린 것: `docs/`의 파일 9개(`.nojekyll`, `index.html`, `css/style.css`, `js/` 여섯 개)뿐이다. 커밋은 판 번호마다 하나씩("게임 파일 1.1.0", "게임 파일 1.2.0", "게임 파일 1.2.1". 작성자 `dinnow123`)이고 이 저장소의 커밋 기록은 가져가지 않았다.
 - 1.2.0을 올린 뒤 공개 주소에서 확인한 것(2026-12-05): 파일 8개가 `docs/`와 같다. `README.md` 같은 주소는 404다. 첫 화면에 새 문장이 모두 있다. 폰 크기 화면에서 터치 신호로 밀어서 끝까지 진행했다(쿼터당 4판): 그냥 누르기는 차지지 않고, 민 방향 16판이 그대로 기록되고, 다섯 건이 모두 올라갔다(실패 0). 이때 시트에 더 들어간 시험 기록(`dev` 1): RPD9JNHP(판 기록 16줄. 첫 질문의 답을 `-`로 시작하게 넣었다: "- 공개 주소 확인(1.2.0, 밀어서 차기)". 시트를 읽을 때 이 답이 어떻게 남았는지 같이 본다).
+- 1.2.1을 올린 뒤 공개 주소에서 확인한 것(2026-12-05): 파일 8개가 `docs/`와 같고 불러오는 파일이 모두 `?v=1.2.1`이다. 첫 화면에 위험 안내 문장이 보이고, 연습에서 밀어서 차진다. 이때는 기록을 올리지 않았다(연습만 했다).
 - 게임 파일을 고쳐서 다시 올릴 때
   1. 이 저장소에서 고치고 `js/config.js`의 `version`과 `index.html`의 `?v=`를 같이 올린 뒤 테스트를 돌리고 커밋·푸시한다.
   2. `python tools/publish_game.py /home/user/kickgame` → 그 폴더에서 `git add -A`, `git status`로 확인, `git commit`(글은 "게임 파일 <판 번호>"만. 가설이나 골키퍼 규칙 이야기를 쓰지 않는다), `git -c push.negotiate=true push -u origin gh-pages`.
