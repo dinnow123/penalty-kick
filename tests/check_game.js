@@ -29,6 +29,8 @@ const PHONE = devices['iPhone 13'];
 const VIEW = { width: 390, height: 664 };
 // 설명 화면 전에는 화면에 나오면 안 되는 낱말
 const HINTS = ['패턴', '버릇', '읽', '예측', '수반', '강화', '조형', '학습', '심리'];
+// 설명 화면과 결과 화면에 나와야 하는 부탁
+const QUIET = '아직 참여하지 않은 친구에게는 게임 내용을 말하지 말아 주세요';
 
 const args = process.argv.slice(2);
 const outFile = args.indexOf('--out') >= 0 ? args[args.indexOf('--out') + 1] : '';
@@ -162,7 +164,7 @@ async function tapFlow(env) {
   let text = await shownText(page);
   check(S, '안내 화면에 골키퍼가 읽는다는 말이 없다', hasHint(text).length === 0, hasHint(text));
   check(S, '안내 화면에 필요한 내용이 있다',
-    ['약 12분', '한 번에 끝까지', '조용한 곳', '수업 과제에만', '이름은 받지', '언제든', '결과 코드', '스타벅스 기프티콘', '골키퍼는 컴퓨터']
+    ['약 15분', '한 번에 끝까지', '조용한 곳', '수업 과제에만', '이름은 받지', '언제든', '결과 코드', '스타벅스 기프티콘', '골키퍼는 컴퓨터']
       .every(function (w) { return text.indexOf(w) >= 0; }));
 
   // 연습
@@ -279,6 +281,7 @@ async function tapFlow(env) {
   check(S, '설명 화면의 선택 버튼은 잠깐 잠겨 있다', await page.isDisabled('#btn-agree') && await page.isDisabled('#btn-decline'));
   text = await shownText(page);
   check(S, '설명 화면에 실제 목적이 나온다', text.indexOf('버릇') >= 0 && text.indexOf('읽히지 않') >= 0 && text.indexOf('기프티콘') >= 0);
+  check(S, '설명 화면에 다른 사람에게 말하지 말아 달라는 부탁이 있다', text.indexOf(QUIET) >= 0);
   await press(page, '#btn-decline');
   check(S, '기록을 빼 달라고 하면 한 번 더 묻는다', await page.isVisible('#btn-decline-yes') && !(await page.isVisible('#btn-agree')));
   st = await state(page);
@@ -293,6 +296,7 @@ async function tapFlow(env) {
   const code = await page.textContent('#result-code');
   record('tap', { session: st.session, rows: played.rows }, code);
   check(S, '결과 화면만 보인다', await visibleScreens(page) === 'result', await visibleScreens(page));
+  check(S, '결과 화면에 다른 사람에게 말하지 말아 달라는 부탁이 있다', (await shownText(page)).indexOf(QUIET) >= 0);
   check(S, '세션 기록: 끝남, 재동의, 답변', st.session.stage === 'done' && st.session.completed === 1 && st.session.reconsent === 1 &&
     st.session.answers.how.indexOf('번갈아') === 0 && st.session.answers.changed === '예' && st.session.answers.detail.indexOf('2쿼터') === 0 &&
     st.session.answers.read === 5 && st.session.endedAt >= st.session.startedAt && st.session.resumed === 0 && st.session.nAway === 0,
@@ -314,7 +318,7 @@ async function tapFlow(env) {
     await page.waitForSelector('#screen-result:not([hidden])');
     check(S, '끝낸 뒤 다시 열면(' + query + ') 결과 화면만 보인다',
       await visibleScreens(page) === 'result' && await page.textContent('#result-code') === code &&
-      (await page.textContent('#result-title')).indexOf('이미') === 0, await visibleScreens(page));
+      (await page.textContent('#result-title')).indexOf('이미') === 0 && (await shownText(page)).indexOf(QUIET) >= 0, await visibleScreens(page));
   }
   await page.keyboard.press('ArrowLeft');
   await touch(page, 0);
@@ -561,6 +565,7 @@ async function declineFlow(env) {
   const code = await page.textContent('#result-code');
   check(S, '판 기록이 들어 있지 않은 짧은 코드가 나온다', code.length === 21 && code === st.session.code, code);
   check(S, '기록을 지웠다는 안내가 나온다', (await page.textContent('#result-note')).indexOf('지웠어요') >= 0 && (await page.textContent('#result-note')).indexOf('기프티콘') >= 0);
+  check(S, '기록을 뺀 사람의 결과 화면에도 말하지 말아 달라는 부탁이 있다', (await shownText(page)).indexOf(QUIET) >= 0);
   const left = await page.evaluate(function () {
     const keys = [];
     for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));

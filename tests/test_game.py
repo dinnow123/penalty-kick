@@ -60,6 +60,16 @@ def test_docs_calls_nothing_outside():
         "css/style.css", "js/app.js", "js/config.js", "js/core.js", "js/stage.js", "js/store.js", "js/sync.js"]
 
 
+def test_docs_says_about_fifteen_minutes():
+    """걸리는 시간은 안내 화면과 카톡 미리보기(og:description) 양쪽에 "약 15분"으로 적는다(2026-12-05 사용자 결정)."""
+    page = read("index.html")
+    preview = re.search(r'<meta property="og:description" content="([^"]*)"', page).group(1)
+    assert "약 15분" in preview
+    assert "<b>약 15분</b>" in page
+    for name in GAME_FILES[1:]:
+        assert "12분" not in read(name), name
+
+
 def test_docs_file_versions_match():
     """index.html이 부르는 파일의 ?v= 값이 설정의 version과 같아야 한다(예전 파일이 섞여 열리지 않게)."""
     version = re.search(r"version: '([^']+)'", read("js/config.js")).group(1)

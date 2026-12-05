@@ -365,8 +365,18 @@ textarea::placeholder {
   font-size: 16px;
 }
 
+#result-quiet {
+  margin-top: 12px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
 #debrief-body p {
   font-size: 16px;
+}
+
+#debrief-body p.quiet {
+  font-weight: 700;
 }
 
 #debrief-body ul {
