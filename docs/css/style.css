@@ -142,6 +142,16 @@ p {
   margin: 0 0 12px;
 }
 
+.about {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--panel);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
 .lead {
   font-size: 17px;
   line-height: 1.5;
@@ -399,7 +409,7 @@ textarea::placeholder {
 
 .screen.play {
   touch-action: none;
-  cursor: pointer;
+  cursor: grab;
 }
 
 .hud {
@@ -490,15 +500,6 @@ textarea::placeholder {
   background: rgba(255, 255, 255, 0.75);
 }
 
-.split {
-  position: absolute;
-  bottom: 0;
-  left: 50%;
-  width: 0;
-  height: 16%;
-  border-left: 2px dashed rgba(255, 255, 255, 0.22);
-}
-
 .goal {
   position: absolute;
   border: 5px solid #ffffff;
@@ -578,21 +579,71 @@ textarea::placeholder {
   color: var(--accent);
 }
 
-.hint {
+.tip small {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-soft);
+  font-size: 14px;
+}
+
+@media (max-height: 560px) {
+  .tip {
+    padding: 8px 8px;
+    font-size: 15px;
+  }
+
+  .tip small {
+    margin-top: 2px;
+    font-size: 13px;
+  }
+}
+
+/* 손가락이 지나간 자리에 잠깐 남는 하얀 선 */
+.trail {
   position: absolute;
-  bottom: 18px;
-  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 16px;
-  font-weight: 700;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
 }
 
-.hint.left {
-  left: 18px;
+/* 공 양옆의 화살표: 미는 방향을 알려 준다. 찰 수 있을 때만 또렷하다 */
+.arrow {
+  position: absolute;
+  z-index: 2;
+  opacity: 0.14;
+  transition: opacity 0.08s linear;
 }
 
-.hint.right {
-  right: 18px;
+.arrow svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.screen.play[data-phase="ready"] .arrow {
+  opacity: 0.5;
+}
+
+.pitch.nudge #arrow-left {
+  animation: nudge-left 0.55s ease-out;
+}
+
+.pitch.nudge #arrow-right {
+  animation: nudge-right 0.55s ease-out;
+}
+
+@keyframes nudge-left {
+  0% { opacity: 0.5; transform: translate3d(0, 0, 0); }
+  35% { opacity: 1; transform: translate3d(-12px, 0, 0); }
+  100% { opacity: 0.5; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes nudge-right {
+  0% { opacity: 0.5; transform: translate3d(0, 0, 0); }
+  35% { opacity: 1; transform: translate3d(12px, 0, 0); }
+  100% { opacity: 0.5; transform: translate3d(0, 0, 0); }
 }
 
 .devbadge {

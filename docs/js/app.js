@@ -9,7 +9,11 @@
 
   var FLIGHT_MS = 280;        // 공이 날아가고 골키퍼가 몸을 날리는 시간
   var HOLD_MS = 470;          // 골/선방을 보여 주는 시간. 끝나면 바로 다음 판을 찰 수 있다
-  var GUARD_MS = 400;         // 버튼을 눌러 경기 화면에 들어온 직후에는 터치를 받지 않는다(버튼을 두 번 누른 손가락이 슛이 되지 않게)
+  var GUARD_MS = 400;         // 버튼을 눌러 경기 화면에 들어온 직후에는 차기를 받지 않는다(버튼을 누르던 손가락이 슛이 되지 않게)
+  var SWIPE_PART = 0.05;      // 옆으로 이만큼(경기 화면 너비의 5%, 16~36px) 밀면 그쪽으로 찬다
+  var SWIPE_MIN = 16;
+  var SWIPE_MAX = 36;
+  var SWIPE_SLOPE = 0.2;      // 옆으로 민 거리가 위아래로 움직인 거리의 이 배보다 작으면(거의 위아래로만 밀면) 차지 않는다
   var REST_LOCK_MS = 2000;    // 쉬는 화면이 뜬 뒤 '계속'을 누를 수 있게 되기까지(연달아 누르던 손가락에 넘어가지 않게)
   var CHOICE_LOCK_MS = 3000;  // 설명 화면이 뜬 뒤 선택 버튼을 누를 수 있게 되기까지
   var CONFIRM_LOCK_MS = 1000; // 다시 묻는 버튼을 누를 수 있게 되기까지
@@ -88,7 +92,9 @@
   var shownScreen = '';
   var mode = '';           // 'practice' | 'game'
   var practice = null;
-  var phase = 'wait';      // wait: 입력을 받지 않음, ready: 터치를 기다림, anim: 움직이는 중
+  var phase = 'wait';      // wait: 입력을 받지 않음, ready: 차기를 기다림, anim: 움직이는 중
+  var fingers = {};        // 경기 화면에 닿아 있는 손가락(마우스 포함): 번호 → { x0, y0, x, y, spent, line }
+  var lineCount = 0;       // 손가락이 지나간 자리에 그리는 선의 번호(댈 때마다 새 선)
   var cur = null;          // 지금 판에 미리 정해 둔 것과 시각
   var awayFlag = false;    // 지난 판 뒤로 화면을 벗어났거나 멈춘 적이 있는가
   var paused = false;
@@ -327,6 +333,8 @@
   function show(name) {
     for (var i = 0; i < SCREENS.length; i++) el.screens[SCREENS[i]].hidden = SCREENS[i] !== name;
     shownScreen = name;
+    fingers = {};
+    if (stage) stage.trailClear();
     if (name !== 'play') {
       setPhase('wait');
       var card = el.screens[name].querySelector('.card');
@@ -405,8 +413,8 @@
     mode = 'practice';
     practice = { plan: Core.practiceSchedule(seedOf()), i: 0, goals: 0 };
     show('play');
-    stage.layout();
     el.tip.hidden = false;
+    stage.layout();
     renderHud();
     guard();
     nextTrial();
@@ -422,7 +430,7 @@
     nextTrial();
   }
 
-  // 골키퍼가 어떻게 할지는 여기서(터치 전에) 정해 두고, 터치 뒤에는 바꾸지 않는다.
+  // 골키퍼가 어떻게 할지는 여기서(차기 전에) 정해 두고, 찬 뒤에는 바꾸지 않는다.
   function nextTrial() {
     if (mode === 'practice') {
       cur = { save: practice.plan[practice.i], decided: nowMs(), shown: 0 };
@@ -439,7 +447,7 @@
     guardUntil = perf() + GUARD_MS;
   }
 
-  // 처음 모습이 화면에 그려진 다음부터 터치를 받는다.
+  // 처음 모습이 화면에 그려진 다음부터 차기를 받는다.
   function arm() {
     if (shownScreen !== 'play' || !cur) return;
     setPhase('wait');
@@ -465,6 +473,7 @@
     if (paused || rotated || shownScreen !== 'play' || !cur) return;
     cur.shown = nowMs();
     setPhase('ready');
+    rebase();
     if (opt.auto) autoKick();
   }
 
@@ -565,13 +574,107 @@
     nextTrial();
   }
 
-  function onPress(e) {
+  // ---------- 밀어서 차기 ----------
+  // 손가락을 대고 왼쪽이나 오른쪽으로 밀면 그쪽으로 찬다. 어디에 댔는지는 보지 않고 민 방향만 본다.
+  // 한 번 찬 손가락은 뗐다가 다시 대야 또 찰 수 있다.
+
+  function swipeNeed() {
+    var width = el.play.clientWidth || 360;
+    return Math.max(SWIPE_MIN, Math.min(SWIPE_MAX, SWIPE_PART * width));
+  }
+
+  function fingerDown(id, x, y) {
+    lineCount += 1;
+    fingers[id] = { x0: x, y0: y, x: x, y: y, spent: false, line: lineCount };
+    if (stage && !paused && !rotated) stage.trailPoint(lineCount, x, y);
+  }
+
+  function fingerMove(id, x, y, e) {
+    var f = fingers[id];
+    if (!f) return;
+    if (x === f.x && y === f.y) return;
+    f.x = x;
+    f.y = y;
+    if (stage && !paused && !rotated) stage.trailPoint(f.line, x, y);
+    if (f.spent || phase !== 'ready') return;
+    var dx = x - f.x0;
+    var dy = y - f.y0;
+    if (Math.abs(dx) < swipeNeed() || Math.abs(dx) < SWIPE_SLOPE * Math.abs(dy)) return;
+    f.spent = true;
+    kick(dx < 0 ? 0 : 1, eventMs(e));
+  }
+
+  function fingerUp(id) {
+    var f = fingers[id];
+    if (!f) return;
+    delete fingers[id];
+    // 밀지 않고 뗐으면(그냥 누르기, 위아래로만 밀기) 미는 방향을 알려 준다
+    if (!f.spent && phase === 'ready' && stage) stage.nudge();
+  }
+
+  // 찰 수 있게 된 순간에 닿아 있던 손가락은 그 자리에서부터 민 거리를 잰다(그 전에 움직인 것은 치지 않는다).
+  function rebase() {
+    for (var id in fingers) {
+      if (Object.prototype.hasOwnProperty.call(fingers, id) && !fingers[id].spent) {
+        fingers[id].x0 = fingers[id].x;
+        fingers[id].y0 = fingers[id].y;
+      }
+    }
+  }
+
+  function onPointer(e) {
     if (shownScreen !== 'play') return;
-    if (e.cancelable) e.preventDefault();
-    if (e.type !== 'touchstart' && e.button) return;
-    var point = (e.changedTouches && e.changedTouches.length) ? e.changedTouches[0] : e;
-    var rect = el.play.getBoundingClientRect();
-    kick(point.clientX < rect.left + rect.width / 2 ? 0 : 1, eventMs(e));
+    var id = 'p' + e.pointerId;
+    if (e.type === 'pointerdown') {
+      if (e.cancelable) e.preventDefault();
+      if (e.button) return;
+      if (e.pointerType === 'mouse' && el.play.setPointerCapture) {
+        try {
+          el.play.setPointerCapture(e.pointerId);
+        } catch (err) { /* 무시 */ }
+      }
+      fingerDown(id, e.clientX, e.clientY);
+    } else if (e.type === 'pointermove') {
+      fingerMove(id, e.clientX, e.clientY, e);
+    } else if (e.type === 'pointerup') {
+      fingerMove(id, e.clientX, e.clientY, e);
+      fingerUp(id);
+    } else {
+      delete fingers[id];
+    }
+  }
+
+  // 예전 브라우저(포인터 이벤트 없음)
+  function onTouch(e) {
+    if (shownScreen !== 'play') return;
+    if (e.type === 'touchstart' && e.cancelable) e.preventDefault();
+    var list = e.changedTouches || [];
+    for (var i = 0; i < list.length; i++) {
+      var id = 't' + list[i].identifier;
+      if (e.type === 'touchstart') {
+        fingerDown(id, list[i].clientX, list[i].clientY);
+      } else if (e.type === 'touchmove') {
+        fingerMove(id, list[i].clientX, list[i].clientY, e);
+      } else if (e.type === 'touchend') {
+        fingerMove(id, list[i].clientX, list[i].clientY, e);
+        fingerUp(id);
+      } else {
+        delete fingers[id];
+      }
+    }
+  }
+
+  function onMouse(e) {
+    if (shownScreen !== 'play') return;
+    if (e.type === 'mousedown') {
+      if (e.cancelable) e.preventDefault();
+      if (!e.button) fingerDown('m', e.clientX, e.clientY);
+    } else if (e.type === 'mousemove') {
+      fingerMove('m', e.clientX, e.clientY, e);
+    } else {
+      fingerMove('m', e.clientX, e.clientY, e);
+      fingerUp('m');
+    }
   }
 
   function onKey(e) {
@@ -586,6 +689,8 @@
   function leave() {
     if (shownScreen !== 'play' || paused) return;
     paused = true;
+    fingers = {};
+    if (stage) stage.trailClear();
     if (mode === 'game') {
       awayFlag = true;
       S.nAway = (S.nAway || 0) + 1;
@@ -1066,10 +1171,18 @@
     };
 
     if (window.PointerEvent) {
-      el.play.addEventListener('pointerdown', onPress, { passive: false });
+      el.play.addEventListener('pointerdown', onPointer, { passive: false });
+      el.play.addEventListener('pointermove', onPointer, false);
+      el.play.addEventListener('pointerup', onPointer, false);
+      el.play.addEventListener('pointercancel', onPointer, false);
     } else {
-      el.play.addEventListener('touchstart', onPress, { passive: false });
-      el.play.addEventListener('mousedown', onPress, false);
+      el.play.addEventListener('touchstart', onTouch, { passive: false });
+      el.play.addEventListener('touchmove', onTouch, false);
+      el.play.addEventListener('touchend', onTouch, false);
+      el.play.addEventListener('touchcancel', onTouch, false);
+      el.play.addEventListener('mousedown', onMouse, false);
+      document.addEventListener('mousemove', onMouse, false);
+      document.addEventListener('mouseup', onMouse, false);
     }
     document.addEventListener('keydown', onKey, false);
     document.addEventListener('touchmove', function (e) {
@@ -1129,7 +1242,7 @@
       el.devBadge.textContent = '개발용 · 쿼터당 ' + opt.n + '판' + (opt.auto ? ' · 자동' : '');
       window.__pk = function () {
         return { session: S, rows: rows, goals: goals, phase: phase, screen: shownScreen, paused: paused, rotated: rotated,
-                 practice: practice ? practice.i : -1, sync: Sync.status() };
+                 practice: practice ? practice.i : -1, fingers: Object.keys(fingers).length, sync: Sync.status() };
       };
     }
     checkRotation();

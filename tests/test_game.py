@@ -82,11 +82,19 @@ def test_docs_has_no_study_talk():
     banned = ["가설", "분석", "수반", "조형", "기저선", "강화", "조건형성", "시뮬", "가짜", "실험", "연구",
               "Neuringer", "Lempel", "hypothes", "analysis", "operant", "baseline", "contingen", "shaping",
               "yoked", "simulat"]
+    # 예외는 안내 화면의 두 문장뿐이다(2026-12-05 사용자 요청: 무엇을 위한 것인지, 자료를 어떻게 다루는지). 이 문장 그대로, 한 번씩만.
+    allowed = ["이 실험은 학습심리학 과제를 위한 실험입니다.", "본 실험에서 사용된 데이터는 철저하게 관리하겠습니다."]
+
+    def without_allowed(text):
+        for sentence in allowed:
+            text = text.replace(sentence, "")
+        return text
+
+    assert [read("index.html").count(sentence) for sentence in allowed] == [1, 1]
     for name in GAME_FILES[1:]:
-        text = read(name)
-        assert [word for word in banned if word in text] == [], name
+        assert [word for word in banned if word in without_allowed(read(name))] == [], name
     # 설명 화면(app.js 안의 글) 전에 보이는 글에는 골키퍼가 읽는다는 말이 없어야 한다
-    html = read("index.html")
+    html = without_allowed(read("index.html"))
     assert [word for word in ("패턴", "버릇", "읽", "예측", "학습", "심리") if word in html] == []
 
 
@@ -110,7 +118,7 @@ def test_game_screens_pass(game):
     assert done.returncode == 0, done.stdout + done.stderr
     assert "모두 통과" in done.stdout
     assert data["checks"] >= 240 and not data["failed"] and not data["crashed"]
-    # 터치부터 다음 판 준비까지 0.9초 안쪽
+    # 차고 나서 다음 판 준비까지 0.9초 안쪽
     assert 700 <= data["timing"]["cycleMedian"] < 900
 
 

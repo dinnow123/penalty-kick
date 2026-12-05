@@ -2,7 +2,7 @@
 
    node tests/check_game.js [--out 기록.json] [--only 이름]
 
-   - 폰 화면 크기로 열고 손가락 터치로 진행한다(일부는 자동 진행 옵션 사용).
+   - 폰 화면 크기로 열고 손가락으로 밀어서(공을 왼쪽·오른쪽으로) 진행한다(일부는 자동 진행 옵션 사용).
    - 화면 흐름, 이어 하기, 멈춤, 가로 화면, 재동의 거절, 결과 코드, 개발용 옵션을 확인한다.
    - 기록 올리기는 가짜 저장 주소(tests/fake_sheets.js: 서버 코드를 가짜 시트 위에서 돌림)로 확인한다:
      정상, 연결 끊김, 답이 안 옴, 이어 하기, 기록 빼기.
@@ -29,6 +29,8 @@ const PHONE = devices['iPhone 13'];
 const VIEW = { width: 390, height: 664 };
 // 설명 화면 전에는 화면에 나오면 안 되는 낱말
 const HINTS = ['패턴', '버릇', '읽', '예측', '수반', '강화', '조형', '학습', '심리'];
+// 하나만 예외다: 안내 화면에 무엇을 위한 것인지 밝히는 문장(2026-12-05 사용자 요청)
+const ABOUT = '이 실험은 학습심리학 과제를 위한 실험입니다.';
 // 설명 화면과 결과 화면에 나와야 하는 부탁
 const QUIET = '아직 참여하지 않은 친구에게는 게임 내용을 말하지 말아 주세요';
 
@@ -96,14 +98,67 @@ async function waitReady(page) {
   await page.waitForSelector('#screen-play[data-phase="ready"]', { timeout: 15000 });
 }
 
-async function touch(page, side) {
+// 손가락으로 하는 일은 브라우저에 터치 신호를 직접 보내서 흉내 낸다.
+async function fingers(page, type, points) {
+  const cdp = page._cdp || (page._cdp = await page.context().newCDPSession(page));
+  await cdp.send('Input.dispatchTouchEvent', { type: type, touchPoints: points.map(function (p) {
+    return { x: Math.round(p.x), y: Math.round(p.y), id: p.id || 1 };
+  }) });
+}
+
+async function spot(page, fx, fy) {
   const box = page._box || (page._box = await page.locator('#app').boundingBox());
-  await page.touchscreen.tap(box.x + box.width * (side ? 0.75 : 0.25), box.y + box.height * 0.8);
+  return { x: box.x + box.width * fx, y: box.y + box.height * fy };
+}
+
+// 밀어서 차기. side: 0 = 왼쪽으로, 1 = 오른쪽으로. from: 손가락을 대는 자리(화면 너비·높이에 대한 비율. 기본은 공 근처)
+async function swipe(page, side, from) {
+  const a = await spot(page, from ? from.x : 0.5, from ? from.y : 0.75);
+  const dx = side ? 70 : -70;
+  await fingers(page, 'touchStart', [a]);
+  await fingers(page, 'touchMove', [{ x: a.x + dx * 0.4, y: a.y - 8 }]);
+  await fingers(page, 'touchMove', [{ x: a.x + dx, y: a.y - 20 }]);
+  await fingers(page, 'touchEnd', []);
+}
+
+// 밀지 않고 누르기만 한다(왼쪽 절반이나 오른쪽 절반을).
+async function touch(page, side) {
+  const a = await spot(page, side ? 0.75 : 0.25, 0.8);
+  await page.touchscreen.tap(a.x, a.y);
 }
 
 async function kick(page, side) {
   await waitReady(page);
-  await touch(page, side);
+  await swipe(page, side);
+}
+
+// 손가락이 지나간 자리의 하얀 선: 두 번 그려질 때까지 기다린 뒤 색이 칠해진 점의 수를 센다(all: 전체, box: 주어진 네모 안).
+async function trailInk(page, box) {
+  const off = await spot(page, 0, 0);
+  return page.evaluate(function (arg) {
+    return new Promise(function (done) {
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          const canvas = document.getElementById('trail');
+          const ratio = canvas.width / canvas.getBoundingClientRect().width;
+          const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+          const out = { all: 0, box: 0, white: true };
+          for (let y = 0; y < canvas.height; y++) {
+            for (let x = 0; x < canvas.width; x++) {
+              const i = (y * canvas.width + x) * 4;
+              if (!data[i + 3]) continue;
+              out.all += 1;
+              // 색은 또렷한 점에서만 본다(아주 옅은 점은 색 값이 정확히 돌아오지 않는다)
+              if (data[i + 3] >= 128 && (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250)) out.white = false;
+              const px = x / ratio + arg.off.x, py = y / ratio + arg.off.y;
+              if (arg.box && px >= arg.box.x && px <= arg.box.x + arg.box.w && py >= arg.box.y && py <= arg.box.y + arg.box.h) out.box += 1;
+            }
+          }
+          done(out);
+        });
+      });
+    });
+  }, { box: box || null, off: off });
 }
 
 async function press(page, selector) {
@@ -162,20 +217,53 @@ async function tapFlow(env) {
 
   check(S, '처음에는 안내 화면만 보인다', await visibleScreens(page) === 'intro', await visibleScreens(page));
   let text = await shownText(page);
-  check(S, '안내 화면에 골키퍼가 읽는다는 말이 없다', hasHint(text).length === 0, hasHint(text));
+  check(S, '안내 화면에 무엇을 위한 것인지 밝히는 문장이 한 번 나온다', text.split(ABOUT).length === 2, text.split(ABOUT).length - 1);
+  check(S, '안내 화면에 골키퍼가 읽는다는 말이 없다', hasHint(text.replace(ABOUT, '')).length === 0, hasHint(text.replace(ABOUT, '')));
   check(S, '안내 화면에 필요한 내용이 있다',
-    ['약 15분', '한 번에 끝까지', '조용한 곳', '수업 과제에만', '이름은 받지', '언제든', '결과 코드', '스타벅스 기프티콘', '골키퍼는 컴퓨터']
+    ['소요시간은 약 15분 예상합니다', '중간에 끊어져도 기록이 남으니 다시 진행하셔도 됩니다', '멈춘 곳부터 이어집니다',
+      '가능하다면 연속 진행 바랍니다', '본 실험에서 사용된 데이터는 철저하게 관리하겠습니다', '정답은 없습니다',
+      '본인의 계산, 판단, 기억 혹은 직감을 이용하여 진행하시면 됩니다', '조용한 곳', '수업 과제에만', '이름은 받지', '언제든', '결과 코드',
+      '스타벅스 기프티콘', '골키퍼는 컴퓨터', '밀어서', '인식은 민 방향으로 됩니다', '오입력에 유의']
       .every(function (w) { return text.indexOf(w) >= 0; }));
 
   // 연습
   await page.tap('#btn-consent');
-  await touch(page, 0);                       // 버튼을 누른 직후의 터치는 받지 않는다
+  await swipe(page, 0);                       // 버튼을 누른 직후의 밀기는 받지 않는다
   await page.waitForTimeout(120);
   let st = await state(page);
-  check(S, '시작 직후의 터치는 슛이 되지 않는다', st.practice === 0 && st.screen === 'play', st.practice);
+  check(S, '시작 직후에 민 것은 슛이 되지 않는다', st.practice === 0 && st.screen === 'play', st.practice);
   await waitReady(page);
   text = await shownText(page);
-  check(S, '연습 화면: 연습 표시와 누르는 법 안내', text.indexOf('연습') >= 0 && text.indexOf('왼쪽') >= 0 && hasHint(text).length === 0, hasHint(text));
+  check(S, '연습 화면: 연습 표시와 차는 법 안내', text.indexOf('연습') >= 0 && text.indexOf('왼쪽') >= 0 && text.indexOf('밀어서') >= 0 &&
+    text.indexOf('인식은 민 방향으로') >= 0 && text.indexOf('오입력에 유의') >= 0 && hasHint(text).length === 0, hasHint(text));
+  await page.waitForTimeout(150);
+  check(S, '공 양옆에 미는 방향을 알려 주는 화살표가 있다', await page.evaluate(function () {
+    const rect = function (id) { return document.getElementById(id).getBoundingClientRect(); };
+    const ball = rect('ball'), left = rect('arrow-left'), right = rect('arrow-right'), app = rect('app');
+    const level = function (r) { return Math.abs((r.top + r.bottom) / 2 - (ball.top + ball.bottom) / 2) < 2; };
+    return left.width > 10 && left.right < ball.left && right.left > ball.right && left.left > app.left && right.right < app.right &&
+      level(left) && level(right) && getComputedStyle(document.getElementById('arrow-left')).opacity === '0.5';
+  }));
+  // 그냥 누르기, 위로만 밀기는 슛이 아니다
+  await touch(page, 0);
+  await touch(page, 1);
+  let a = await spot(page, 0.5, 0.75);
+  check(S, '손가락을 대기 전에는 하얀 선이 없다', (await trailInk(page)).all === 0);
+  await fingers(page, 'touchStart', [a]);
+  await fingers(page, 'touchMove', [{ x: a.x + 4, y: a.y - 60 }]);
+  await fingers(page, 'touchMove', [{ x: a.x + 17, y: a.y - 140 }]);
+  let ink = await trailInk(page, { x: a.x - 20, y: a.y - 150, w: 60, h: 160 });
+  check(S, '손가락이 지나간 자리에 하얀 선이 그려진다', ink.box > 200 && ink.all === ink.box && ink.white, JSON.stringify(ink));
+  await fingers(page, 'touchEnd', []);
+  await page.waitForTimeout(450);
+  ink = await trailInk(page);
+  check(S, '하얀 선은 곧 사라진다', ink.all === 0, JSON.stringify(ink));
+  st = await state(page);
+  check(S, '그냥 누르거나 위로만 민 것은 슛이 되지 않는다', st.practice === 0 && st.phase === 'ready', st.practice + ' ' + st.phase);
+  check(S, '밀지 않고 손을 떼면 화살표가 움직여 미는 방향을 알려 준다', await page.evaluate(function () {
+    return document.getElementById('pitch').classList.contains('nudge') &&
+      getComputedStyle(document.getElementById('arrow-left')).animationName === 'nudge-left';
+  }));
   check(S, '연습 중에는 진행 막대가 안 보인다', await page.evaluate(function () {
     return getComputedStyle(document.getElementById('hud-bar')).visibility === 'hidden';
   }));
@@ -187,10 +275,10 @@ async function tapFlow(env) {
 
   // 본 경기
   await press(page, '#btn-start');
-  await touch(page, 1);
+  await swipe(page, 1);
   await page.waitForTimeout(120);
   st = await state(page);
-  check(S, '쿼터 시작 직후의 터치는 슛이 되지 않는다', st.rows.length === 0, st.rows.length);
+  check(S, '쿼터 시작 직후에 민 것은 슛이 되지 않는다', st.rows.length === 0, st.rows.length);
   let k = 0;
   for (let q = 1; q <= 4; q++) {
     await waitReady(page);
@@ -198,10 +286,10 @@ async function tapFlow(env) {
     for (let t = 0; t < 4; t++) {
       await kick(page, SHOTS[k++]);
       if (q === 1 && t === 0) {
-        await touch(page, 1);                 // 공이 날아가는 동안의 터치는 받지 않는다
+        await swipe(page, 1);                 // 공이 날아가는 동안에 민 것은 받지 않는다
         await page.waitForTimeout(60);
         st = await state(page);
-        check(S, '움직이는 동안의 터치는 슛이 되지 않는다', st.rows.length === 1 && st.phase === 'anim', st.rows.length + ' ' + st.phase);
+        check(S, '움직이는 동안에 민 것은 슛이 되지 않는다', st.rows.length === 1 && st.phase === 'anim', st.rows.length + ' ' + st.phase);
         text = await shownText(page);
         check(S, '경기 화면에 읽는다는 말이나 남은 판수가 없다', hasHint(text).length === 0 && !/판/.test(text.replace(/개발용[^\n]*/g, '')), text.replace(/\s+/g, ' '));
       }
@@ -222,16 +310,16 @@ async function tapFlow(env) {
       check(S, '쉬는 화면의 계속 버튼은 잠깐 잠겨 있다', await page.isDisabled('#btn-continue'));
       text = await shownText(page);
       check(S, '쉬는 화면에 읽는다는 말이 없다', hasHint(text).length === 0, hasHint(text));
-      await touch(page, 0);
+      await swipe(page, 0);
       st = await state(page);
-      check(S, '쉬는 화면에서의 터치는 슛이 되지 않는다', st.rows.length === 4, st.rows.length);
+      check(S, '쉬는 화면에서 민 것은 슛이 되지 않는다', st.rows.length === 4, st.rows.length);
     }
     await press(page, '#btn-continue');
   }
   st = await state(page);
   const played = st;
   check(S, '4쿼터 × 4판이 기록되었다', st.rows.length === 16, st.rows.length);
-  check(S, '누른 쪽이 그대로 슛 방향으로 기록되었다',
+  check(S, '민 쪽이 그대로 슛 방향으로 기록되었다',
     st.rows.map(function (r) { return r.shot; }).join('') === SHOTS.join(''), st.rows.map(function (r) { return r.shot; }).join(''));
   check(S, '판마다 필요한 항목이 모두 있다', st.rows.every(function (r) {
     return ['q', 't', 'trial', 'shot', 'keeper', 'goal', 'gk_mode', 'gk_plan', 'gk_lvl', 'p1', 'p1_hit', 'p1_lvl', 'p2', 'p2_hit', 'p2_lvl',
@@ -240,7 +328,7 @@ async function tapFlow(env) {
   check(S, '골키퍼를 정한 방식: 1·4쿼터는 미리 정한 결과, 2쿼터 P1, 3쿼터 P3', st.rows.every(function (r) {
     return r.gk_mode === { 1: 'sched', 2: 'P1', 3: 'P3', 4: 'sched' }[r.q] && (r.gk_mode === 'sched' ? r.gk_lvl === '' && r.gk_plan !== '' : r.gk_lvl !== '' && r.gk_plan === '');
   }));
-  check(S, '시각 기록의 순서: 방향을 정함 ≤ 화면에 나옴 ≤ 터치', st.rows.every(function (r, i) {
+  check(S, '시각 기록의 순서: 방향을 정함 ≤ 화면에 나옴 ≤ 참', st.rows.every(function (r, i) {
     return r.decided_ms <= r.shown_ms && r.shown_ms <= r.touch_ms && r.rt_ms === r.touch_ms - r.shown_ms &&
       (i === 0 || r.decided_ms >= st.rows[i - 1].touch_ms);
   }));
@@ -251,7 +339,7 @@ async function tapFlow(env) {
   cycles.sort(function (a, b) { return a - b; });
   timing.cycleMedian = cycles[Math.floor(cycles.length / 2)];
   timing.cycleMax = cycles[cycles.length - 1];
-  check(S, '터치부터 다음 판 준비까지 0.9초 안쪽(가운데값)', timing.cycleMedian < 900 && timing.cycleMedian >= 700, cycles.join(' '));
+  check(S, '차고 나서 다음 판 준비까지 0.9초 안쪽(가운데값)', timing.cycleMedian < 900 && timing.cycleMedian >= 700, cycles.join(' '));
 
   // 질문
   check(S, '4쿼터 뒤에는 질문 화면으로 간다', await visibleScreens(page) === 'question', await visibleScreens(page));
@@ -321,7 +409,7 @@ async function tapFlow(env) {
       (await page.textContent('#result-title')).indexOf('이미') === 0 && (await shownText(page)).indexOf(QUIET) >= 0, await visibleScreens(page));
   }
   await page.keyboard.press('ArrowLeft');
-  await touch(page, 0);
+  await swipe(page, 0);
   st = await state(page);
   check(S, '끝낸 뒤에는 다시 할 수 없다', st.screen === 'result' && st.rows.length === 0);
   noErrors(S, page);
@@ -467,15 +555,15 @@ async function pauseFlow(env) {
   await page.evaluate(function () { window.dispatchEvent(new Event('blur')); });
   let st = await state(page);
   check(S, '화면을 벗어나면 멈춤 화면이 덮인다', st.paused && st.phase === 'wait' && await page.isVisible('#overlay-pause'));
-  await touch(page, 1);
+  await swipe(page, 1);
   await page.keyboard.press('ArrowRight');
   st = await state(page);
   check(S, '멈춘 동안에는 슛이 되지 않는다', st.rows.length === 1, st.rows.length);
   await press(page, '#btn-unpause');
-  await touch(page, 1);
+  await swipe(page, 1);
   await page.waitForTimeout(120);
   st = await state(page);
-  check(S, '계속을 누른 직후의 터치는 슛이 되지 않는다', st.rows.length === 1 && !st.paused, st.rows.length);
+  check(S, '계속을 누른 직후에 민 것은 슛이 되지 않는다', st.rows.length === 1 && !st.paused, st.rows.length);
   await kick(page, 1);
   await kick(page, 0);
   st = await state(page);
@@ -485,7 +573,7 @@ async function pauseFlow(env) {
 
   // 움직이는 도중에 나감
   await waitReady(page);
-  await touch(page, 0);
+  await swipe(page, 0);
   await page.evaluate(function () {
     Object.defineProperty(document, 'hidden', { value: true, configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
@@ -533,24 +621,72 @@ async function pauseFlow(env) {
 
   // 한 손가락을 화면에 대고 있는 채로 다른 손가락으로 차기(양손 엄지로 잡았을 때)
   await waitReady(page);
-  const cdp = await context.newCDPSession(page);
   const box = await page.locator('#app').boundingBox();
-  const left = { x: Math.round(box.x + box.width * 0.2), y: Math.round(box.y + box.height * 0.85), id: 1 };
-  const right = { x: Math.round(box.x + box.width * 0.8), y: Math.round(box.y + box.height * 0.85), id: 2 };
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [left] });
-  await waitReady(page);
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [left, right] });
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  const left = { x: box.x + box.width * 0.2, y: box.y + box.height * 0.85, id: 1 };
+  const right = { x: box.x + box.width * 0.8, y: box.y + box.height * 0.85, id: 2 };
+  const moved = function (p, dx) { return { x: p.x + dx, y: p.y - 10, id: p.id }; };
+  await fingers(page, 'touchStart', [left]);
+  await fingers(page, 'touchMove', [moved(left, -60)]);
   st = await state(page);
-  check(S, '한 손가락을 대고 있어도 다른 손가락의 터치로 찰 수 있다',
-    st.rows.length === 10 && st.rows[8].shot === 0 && st.rows[9].shot === 1, st.rows.length);
+  check(S, '어디에 댔는지가 아니라 민 방향으로 찬다(왼쪽 손가락)', st.rows.length === 9 && st.rows[8].shot === 0 && st.fingers === 1, st.rows.length);
+  await waitReady(page);
+  await fingers(page, 'touchMove', [moved(left, 60)]);
+  await page.waitForTimeout(60);
+  st = await state(page);
+  check(S, '한 번 찬 손가락은 떼기 전에는 다시 차지 못한다', st.rows.length === 9 && st.phase === 'ready', st.rows.length + ' ' + st.phase);
+  await fingers(page, 'touchStart', [moved(left, 60), right]);
+  await fingers(page, 'touchMove', [moved(left, 60), moved(right, 60)]);
+  await fingers(page, 'touchEnd', []);
+  st = await state(page);
+  check(S, '한 손가락을 대고 있어도 다른 손가락으로 밀어 찰 수 있다',
+    st.rows.length === 10 && st.rows[9].shot === 1 && st.fingers === 0, st.rows.length);
+
+  // 대는 자리와 미는 방향이 반대여도 민 방향으로 찬다. 위쪽으로 비스듬히 밀어도 된다.
+  await waitReady(page);
+  let at = await spot(page, 0.85, 0.6);                    // 오른쪽 끝에 대고 왼쪽 위로
+  await fingers(page, 'touchStart', [at]);
+  await fingers(page, 'touchMove', [{ x: at.x - 45, y: at.y - 120 }]);
+  await fingers(page, 'touchEnd', []);
+  await waitReady(page);
+  at = await spot(page, 0.12, 0.9);                        // 왼쪽 끝에 대고 오른쪽으로
+  await fingers(page, 'touchStart', [at]);
+  await fingers(page, 'touchEnd', []);
+  st = await state(page);
+  check(S, '대기만 하고 뗀 것은 슛이 아니다', st.rows.length === 11, st.rows.length);
+  await fingers(page, 'touchStart', [at]);
+  await fingers(page, 'touchEnd', []);
+  await fingers(page, 'touchStart', [at]);
+  await fingers(page, 'touchMove', [{ x: at.x + 30, y: at.y }]);
+  st = await state(page);
+  check(S, '대는 자리와 상관없이 민 방향으로 찬다', st.rows.length === 12 && st.rows[10].shot === 0 && st.rows[11].shot === 1,
+    st.rows.slice(10).map(function (r) { return r.shot; }).join(''));
+  await fingers(page, 'touchEnd', []);
+  // 쉬는 화면으로 넘어갔다(쿼터당 6판). 다음 쿼터에서 이어서 본다.
+  await press(page, '#btn-continue');
+
+  // 공이 준비되기 전에 대고 있던 손가락: 준비된 뒤에 민 거리만 친다
+  await waitReady(page);
+  await swipe(page, 0);
+  at = await spot(page, 0.5, 0.75);
+  await fingers(page, 'touchStart', [at]);                 // 공이 날아가는 동안에 대고
+  await fingers(page, 'touchMove', [{ x: at.x + 50, y: at.y }]);   // 미리 오른쪽으로 밀어 둔다
+  st = await state(page);
+  check(S, '공이 준비되기 전에 민 것은 슛이 되지 않는다', st.rows.length === 13 && st.phase === 'anim', st.rows.length + ' ' + st.phase);
+  await waitReady(page);
+  await fingers(page, 'touchMove', [{ x: at.x + 58, y: at.y }]);   // 준비된 뒤에 조금 움직인 것으로는 차지 않는다
+  st = await state(page);
+  check(S, '준비되기 전에 움직인 거리는 치지 않는다', st.rows.length === 13, st.rows.length);
+  await fingers(page, 'touchMove', [{ x: at.x + 20, y: at.y }]);   // 준비된 자리(오른쪽 50)에서 왼쪽으로 30
+  st = await state(page);
+  check(S, '대고 기다리던 손가락으로 준비된 뒤에 밀면 찬다', st.rows.length === 14 && st.rows[13].shot === 0, st.rows.length);
+  await fingers(page, 'touchEnd', []);
 
   // 뒤로 가기
   await waitReady(page);
   await page.goBack().catch(function () {});
   await page.waitForTimeout(200);
   st = await state(page);
-  check(S, '뒤로 가기를 눌러도 나가지 않고 멈춤 화면이 뜬다', st !== null && st.paused && st.rows.length === 10, st && st.rows.length);
+  check(S, '뒤로 가기를 눌러도 나가지 않고 멈춤 화면이 뜬다', st !== null && st.paused && st.rows.length === 14, st && st.rows.length);
   noErrors(S, page);
   await context.close();
 }
@@ -1108,11 +1244,15 @@ async function smallScreen(env) {
         goalInside: goal.left >= app.left && goal.right <= app.right && goal.top >= hud.bottom,
         ballInside: ball.bottom <= app.bottom && ball.top > goal.bottom,
         keeperInGoal: keeper.left >= goal.left && keeper.right <= goal.right && keeper.top >= goal.top - 1,
-        noScroll: document.documentElement.scrollHeight <= window.innerHeight && document.documentElement.scrollWidth <= window.innerWidth
+        noScroll: document.documentElement.scrollHeight <= window.innerHeight && document.documentElement.scrollWidth <= window.innerWidth,
+        tip: [rect('practice-tip').top, rect('practice-tip').bottom, ball.bottom, app.bottom].map(Math.round),
+        arrows: rect('arrow-left').left >= app.left && rect('arrow-right').right <= app.right
       };
     });
     check(S, tag + ': 골대·골키퍼·공이 화면 안에 겹치지 않게 놓인다',
       layout.goalInside && layout.ballInside && layout.keeperInGoal && layout.noScroll, JSON.stringify(layout));
+    check(S, tag + ': 연습 안내 글이 공 아래에, 화면 안에 다 보인다',
+      layout.tip[1] - layout.tip[0] > 30 && layout.tip[0] >= layout.tip[2] && layout.tip[1] <= layout.tip[3] && layout.arrows, JSON.stringify(layout.tip));
     await kick(page, 0);
     await page.waitForTimeout(330);
     const flown = await page.evaluate(function () {
@@ -1168,7 +1308,7 @@ const SCENARIOS = [
     console.log('실패 [' + r.scenario + '] ' + r.name + (r.detail ? ' → ' + r.detail.slice(0, 300) : ''));
   });
   crashed.forEach(function (c) { console.log('중단 ' + c); });
-  if (timing.cycleMedian) console.log('터치부터 다음 판 준비까지: 가운데값 ' + timing.cycleMedian + 'ms, 최대 ' + timing.cycleMax + 'ms');
+  if (timing.cycleMedian) console.log('차고 나서 다음 판 준비까지: 가운데값 ' + timing.cycleMedian + 'ms, 최대 ' + timing.cycleMax + 'ms');
   if (failed.length || crashed.length) {
     console.log('게임 화면 검사: ' + results.length + '건 중 실패 ' + failed.length + '건, 중단 ' + crashed.length + '건');
     process.exit(1);
