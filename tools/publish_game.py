@@ -2,7 +2,7 @@
 """게임 파일(docs/)만 공개용 저장소의 작업 폴더로 옮긴다.
 
 사용법
-    python tools/publish_game.py <공개용 저장소를 받아 둔 폴더>
+    python tools/publish_game.py <공개용 저장소(dinnow123/kickgame)를 받아 둔 폴더>
 
 하는 일
     - 그 폴더에서 .git 말고는 전부 지운다(예전 파일이 남지 않게).

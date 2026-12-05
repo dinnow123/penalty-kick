@@ -23,6 +23,7 @@
 3. 이 저장소의 `apps_script/Code.gs` 내용을 **전부 복사해서** 붙여 넣는다.
    - 가장 쉬운 방법: 아래 주소를 새 탭에서 열고 Ctrl+A(전체 선택), Ctrl+C(복사)한 다음, 편집 창에서 Ctrl+V.
      `https://raw.githubusercontent.com/dinnow123/penalty-kick/refs/heads/claude/hopeful-gates-3h217c/apps_script/Code.gs`
+     (저장소를 비공개로 바꾼 뒤에는 이 주소가 열리지 않는다. 그때는 Claude에게 "서버 코드 줘"라고 하거나, GitHub에 로그인한 채로 `apps_script/Code.gs` 파일 화면의 복사 단추를 쓴다.)
    - 주소가 안 열리면 Claude에게 "Code.gs 파일을 보내 달라"고 하면 채팅으로 파일을 받을 수 있다.
    - 첫 줄이 `/**` 로 시작하고 마지막 줄이 `}` 로 끝나면 제대로 붙은 것이다.
 4. 저장한다(Ctrl+S, 또는 위쪽의 디스켓 모양 버튼).
