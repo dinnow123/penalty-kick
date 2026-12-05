@@ -63,6 +63,10 @@ vectors.engine.forEach(function (c) {
   same('engine ' + c.name + ' goal', rows.map(function (r) { return r.goal; }).join(''), c.expect.goal);
   same('engine ' + c.name + ' gk_mode', rows.map(function (r) { return r.gk_mode; }).join(','), c.expect.gk_mode);
   same('engine ' + c.name + ' gk_plan', rows.map(function (r) { return r.gk_plan; }).join(','), c.expect.gk_plan);
+  same('engine ' + c.name + ' gk_lvl', rows.map(function (r) { return r.gk_lvl; }).join(','), c.expect.gk_lvl);
+  // 골키퍼의 단계 기록은 그 판에 골키퍼로 쓰인 예측기의 단계와 같아야 하고, 무관한 판에서는 비어 있어야 한다
+  same('engine ' + c.name + ' gk_lvl 일관성', rows.map(function (r) { return r.gk_lvl; }).join(','),
+    rows.map(function (r) { return r.gk_mode === 'sched' ? '' : r[r.gk_mode.toLowerCase() + '_lvl']; }).join(','));
   same('engine ' + c.name + ' practice', core.practiceSchedule(c.seed).join(''), c.expect.practice);
   ['p1', 'p2', 'p3'].forEach(function (p) {
     same('engine ' + c.name + ' ' + p, lr(rows.map(function (r) { return r[p]; })), c.expect[p]);

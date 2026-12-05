@@ -1,6 +1,7 @@
 """분석 쪽 테스트: 자료 합치기(동의 규칙), 결과 코드 찾기, 표·보고서·그림 출력."""
 
 import csv
+import json
 import os
 import random
 import sys
@@ -9,16 +10,21 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "analysis"))
 
-from pk.analysis import (COMPARE_PAIRS, EXPLOITED, HIT_NAMES, NEAR_CHANCE, NONCONTINGENT, PREMISE, READ,   # noqa: E402
-                         analyze_session, group_summary, hit_rate, lz_change, moved, pooled_premise,
-                         reinforcement, verdict_text)
+from pk.analysis import (ALPHA, COMPARE_PAIRS, EXPLOITED, GUESS_LEVEL, HIT_NAMES, NEAR_CHANCE,           # noqa: E402
+                         NONCONTINGENT, PREMISE, READ, analyze_session, contingency, contingency_baseline,
+                         group_summary, hit_rate, lz_change, moved, pooled_premise, readable, reinforcement,
+                         verdict_text)
 from pk.codec import code_length, find_codes, unreadable_lines                               # noqa: E402
 from pk.dataset import load_dataset                                                          # noqa: E402
 from pk.kickers import make_kicker                                                           # noqa: E402
+from pk.metrics import (FAMILY, NULL_FILE, binom_pmf, critical_count, family_null,           # noqa: E402
+                        family_reference, family_test, family_thresholds, load_null_cells, lz76,
+                        lz_reference, minp_test, null_cells, null_triples, online_hits, rate, shuffle_test)
 from pk.records import (Session, code_from_session, random_pid, simulate_session,            # noqa: E402
                         write_sessions_csv, write_trials_csv)
-from pk.report import (block_table, build_report, comparison_table, premise_table, quarter_table,   # noqa: E402
-                       shorten, summary_table, table_rows, text_width, wrap)
+from pk.report import (FAMILY_LABEL, TABLE_RULES, block_table, build_report, comparison_table,     # noqa: E402
+                       contingency_cells, levels_text, premise_table, quarter_table, read_cell, shorten,
+                       summary_table, table_rows, text_width, wrap)
 
 KINDS = ("learner", "random", "alt70", "wsls80")
 
@@ -63,7 +69,8 @@ def test_analysis_has_everything(results):
     assert len(r["blocks"]) == 20 and all(b["n"] == 30 for b in r["blocks"])
     assert len(r["comparisons"]) == len(COMPARE_PAIRS) * len(HIT_NAMES)
     assert r["integrity"]["ok"] and r["complete"]
-    assert set(r["q1_shuffle"]) == set(PREMISE) == {"N1", "N2", "N3", "K4", "K5"}
+    assert set(PREMISE) == {"N1", "N2", "N3", "K4", "K5"}
+    assert set(r["q1_shuffle"]) == set(PREMISE) | {"LZ", "family"}    # 예측기 5개, 섞은 수열의 LZ, 세 주 지표 종합
     for number, q in r["quarters"].items():
         assert q["n"] == 150 and set(q["hit"]) == set(HIT_NAMES)
         assert abs(sum(q["run_hist"]) - 1) < 1e-9
@@ -72,6 +79,8 @@ def test_analysis_has_everything(results):
         assert (q["reinforce"]["status"] == NONCONTINGENT) == (number in (1, 4))
         assert q["exploited"] == (q["reinforce"]["status"] == EXPLOITED)
         assert set(q["readable"]) <= {"N1", "N3", "LZ"}
+        assert bool(q["readable"]) == (q["read_test"]["p"] < ALPHA)       # '읽힘'은 종합 p로 정한다
+        assert q["contingency"]["applies"] == (number in (2, 3))         # 수반성의 강도는 읽는 골키퍼의 쿼터에만
     assert [v["q"] for v in r["verdicts"]] == [1, 2, 3, 4] and len(r["notes"]) == 4
     assert r["note"] == " / ".join(r["notes"])
     # 4쿼터의 골 수는 3쿼터와 같게 맞춰진다
@@ -112,8 +121,12 @@ def test_reinforcement_status():
 
 
 def test_exploiting_pattern_is_flagged():
-    """왼왼오오 반복은 2쿼터 골키퍼(P1)를 파고든다. 주 지표로는 여전히 읽히는 수열이다."""
-    r = analyze_session(simulate_session(make_kicker("pattern", seed=3), "PATTERN2"), n_shuffle=0, n_lz_ref=200)
+    """왼왼오오 반복은 예전 규칙(다수결)의 2쿼터 골키퍼(P1)를 파고든다. 주 지표로는 여전히 읽히는 수열이다."""
+    majority = {name: {"min_chi": 0} for name in ("P1", "P2", "P3")}
+    now = analyze_session(simulate_session(make_kicker("pattern", seed=3), "PATTERN2"), n_shuffle=0, n_lz_ref=200)
+    assert not now["quarters"][2]["exploited"] and now["quarters"][2]["goal_rate"] < 0.57   # 지금 규칙("비례")에서는 안 뚫린다
+    r = analyze_session(simulate_session(make_kicker("pattern", seed=3), "PATTERN2", predictor_options=majority),
+                        n_shuffle=0, n_lz_ref=200)
     q2 = r["quarters"][2]
     assert q2["exploited"] and q2["goal_rate"] > 0.65
     assert "N3" in q2["readable"] and "LZ" in q2["readable"] and hit_rate(r, 2, "N1") < 0.4
@@ -122,6 +135,153 @@ def test_exploiting_pattern_is_flagged():
     g = group_summary([r])
     assert [(pid, q) for pid, q, _, _, _ in g["exploited"]] == [("PATTERN2", 2)]
     assert not lz_change(r, 1, 2)["clear"]                   # 같은 패턴이므로 LZ는 그대로
+
+
+def test_contingency_counts_read_and_guessed_trials():
+    """수반성의 강도: 골키퍼가 읽고 뛴 판과 찍은 판을 나누어 센다."""
+    def row(lvl, goal, mode="P1"):
+        return {"gk_mode": mode, "gk_lvl": lvl, "goal": goal}
+
+    rows = ([row("k1", 0)] * 30 + [row("k1", 1)] * 10 + [row("k0", 0)] * 5 + [row("k0", 1)] * 5
+            + [row("rand", 0)] * 20 + [row("rand", 1)] * 30)
+    c = contingency(rows)
+    assert c["applies"] and c["n"] == 100 and c["n_read"] == 50 and c["read_rate"] == 0.5
+    assert c["saves_read"] == 35 and c["save_rate_read"] == 0.7 and c["p_read"] < 0.01 and c["p_two"] < 0.01
+    assert c["n_guess"] == 50 and c["saves_guess"] == 20 and c["save_rate_guess"] == 0.4
+    assert c["levels"] == [("k1", 40, 30), ("k0", 10, 5), (GUESS_LEVEL, 50, 20)]
+    assert c["ci_read"][0] < 0.7 < c["ci_read"][1]
+    assert contingency_cells({"contingency": c}) == ("50 / 100 (50%)", "70%* (35/50)", "40% (20/50)")
+    # 선택과 무관한 쿼터에는 해당하지 않는다
+    assert contingency([row("", 1, mode="sched")] * 10) == {"applies": False}
+    assert contingency_cells({"contingency": {"applies": False}}) == ("–", "–", "–")
+    # 전부 찍은 쿼터: 읽고 뛴 판이 없으면 그 판의 선방률은 비워 둔다
+    only_guess = contingency([row("rand", 1)] * 6 + [row("rand", 0)] * 4)
+    assert only_guess["read_rate"] == 0 and only_guess["save_rate_read"] is None and only_guess["p_read"] is None
+    assert contingency_cells({"contingency": only_guess}) == ("0 / 10 (0%)", "–", "40% (4/10)")
+    only_read = contingency([row("k3o", 0, mode="P3")] * 3 + [row("k0", 1, mode="P3")])
+    assert only_read["read_rate"] == 1 and only_read["save_rate_guess"] is None
+    assert contingency_cells({"contingency": only_read}) == ("4 / 4 (100%)", "75% (3/4)", "–")
+    text = levels_text({"quarters": {1: {"contingency": {"applies": False}}, 3: {"contingency": only_read}}})
+    assert text == "3쿼터 — 직전 3번+결과 3판(선방 3), 전체 좌우 횟수 1판(선방 0)"
+
+
+def test_contingency_strength_depends_on_the_habit():
+    """버릇의 종류에 따라 골키퍼가 읽고 뛴 판의 비율과 그 판의 선방률이 달라진다."""
+    def strength(kind, pid, quarter):
+        r = analyze_session(simulate_session(make_kicker(kind, seed=3), pid), n_shuffle=0, n_lz_ref=200)
+        return r["quarters"][quarter]["contingency"]
+
+    # 번갈아 차는 버릇(70%)은 2쿼터 골키퍼(P1)가 거의 매 판 읽고, 읽은 판에서 뚜렷이 많이 막는다
+    alt = strength("alt70", "CNTA2345", 2)
+    assert alt["read_rate"] > 0.95 and alt["save_rate_read"] > 0.6 and alt["p_read"] < 0.01
+    # 왼왼오오는 P1이 볼 수 없는 버릇이라 2쿼터에는 전부 찍고(수반성이 걸리지 않음), 3쿼터(P3)에는 전부 읽힌다
+    assert strength("pattern", "CNTB2345", 2)["n_read"] == 0
+    p3 = strength("pattern", "CNTB2345", 3)
+    assert p3["read_rate"] > 0.95 and p3["save_rate_read"] > 0.95
+    # 버릇 없는 키커: 기준을 우연히 넘는 문맥 때문에 읽고 뛴 판이 생기지만 그 판의 선방률은 50% 근처다
+    base = contingency_baseline(150, 40)
+    assert base["n_sessions"] == 40 and set(base["quarters"]) == {2, 3}
+    for b in base["quarters"].values():
+        assert 0.1 < b["share_mean"] < 0.95 and b["share_lo"] <= b["share_mean"] <= b["share_hi"]
+        assert 0.45 < b["save_read"] < 0.55 and 0.45 < b["save_guess"] < 0.55
+    assert base["quarters"][2]["share_mean"] < base["quarters"][3]["share_mean"]   # P3은 볼 문맥이 많아 더 자주 읽는다
+    assert contingency_baseline(150, 40) is base                                    # 한 번만 계산한다
+
+
+def test_family_test_keeps_the_chance_rate_under_five_percent():
+    """'읽힘' 판정: 세 주 지표 가운데 가장 강한 것을 난수 수열의 '가장 강한 것'과 견준다."""
+    table = family_null(150)                            # 저장해 둔 큰 기준 분포(난수 수열 20만 개)
+    assert table["n_ref"] == table["stat_cum"][-1] == table["lz_cum"][-1] == 200000
+    assert table["stat_values"] == sorted(table["stat_values"]) and table["lz_values"] == sorted(table["lz_values"])
+    # 기준 분포에 쓰지 않은 새 난수 수열이 '읽힘'으로 나오는 비율은 5%를 넘지 않는다(계단식이라 4% 근처)
+    fresh = null_triples(150, 3000, seed=99)
+    flagged = sum(1 for k1, k3, c in fresh if family_test(k1, k3, c, 150)["p"] < ALPHA) / 3000
+    assert 0.025 < flagged < 0.055
+    # 지표를 따로따로 5%로 보면(예전 방식) 훨씬 자주 걸린다
+    crit = critical_count(150)
+    lz_low = lz_reference(150)[int(0.025 * 1000)]
+    separately = sum(1 for k1, k3, c in fresh if k1 >= crit or k3 >= crit or c < lz_low) / 3000
+    assert separately > flagged + 0.03
+    # 경계는 지표 하나만 볼 때(86판, 21조각)보다 조금 엄격하다
+    th = family_thresholds(150)
+    mid = th["lz_median"]
+    assert crit == 86 and lz_low == 22 and (th["hits"], th["pieces"], th["lz_median"]) == (88, 20, 24)
+    assert 0.035 < th["rate"] < ALPHA                                   # 기준 분포에서 읽힘으로 나오는 비율(약 3.9%)
+    assert family_test(88, 75, mid, 150)["p"] < ALPHA <= family_test(87, 75, mid, 150)["p"]
+    assert family_test(75, 75, 20, 150)["p"] < ALPHA <= family_test(75, 75, 21, 150)["p"]
+    strong = family_test(100, 75, mid, 150)
+    assert strong["p"] < 0.001 and strong["strongest"] == "N1" and strong["each"]["N1"] < 0.001
+    assert family_test(75, 75, 14, 150)["strongest"] == "LZ" and family_test(75, 101, mid, 150)["strongest"] == "N3"
+    assert 0 < family_test(75, 75, 5, 150)["each"]["LZ"] < 1e-5          # 기준 분포에 없는 값이어도 0이 되지 않는다
+    assert family_test(75, 101, mid, 150)["p"] == family_test(101, 75, mid, 150)["p"]
+    # 종합 p는 가장 강한 지표 하나의 p보다 작을 수 없고, 지표가 강해질수록 작아진다
+    ps = [family_test(k, 75, mid, 150) for k in range(75, 110)]
+    assert all(t["p"] >= t["stat"] for t in ps) and all(x["p"] >= y["p"] for x, y in zip(ps, ps[1:]))
+    # 저장해 둔 표가 없는 판수(개발용 짧은 쿼터 등)는 그 자리에서 만든 기준 분포를 쓴다
+    small = family_test(15, 10, 6, 20)
+    assert small["n_ref"] == 2000 and 0 < small["p"] <= 1 and load_null_cells(20) is None
+    assert family_test(88, 75, mid, 150, n_ref=500)["n_ref"] == 500
+    assert len(family_reference(20)) == 2000 and family_reference(20) is family_reference(20)
+
+
+def test_stored_null_matches_the_current_code():
+    """저장해 둔 기준 분포가 지금의 지표 계산과 맞는지. 예측기나 LZ 계산을 바꿨으면 analysis/make_read_null.py로 다시 만든다."""
+    with open(NULL_FILE % 150, encoding="utf-8") as f:
+        data = json.load(f)
+    assert data["n"] == 150 and data["n_seq"] == data["chunk_size"] * data["chunks"] == sum(c[2] for c in data["cells"])
+    assert len(data["check"]) == 200
+    assert [list(t) for t in null_triples(150, len(data["check"]))] == data["check"]       # 첫 묶음의 앞부분을 다시 계산
+    cells = load_null_cells(150)
+    assert cells == {(m, c): count for m, c, count in data["cells"]}
+    assert null_cells([(80, 70, 24), (70, 80, 24), (75, 75, 22)]) == {(80, 24): 2, (75, 22): 1}
+    # 둘 중 큰 적중 수가 88 이상인 비율은 한 지표의 이항 확률(2.04%)과 그 두 배 사이에 있어야 한다
+    share = sum(count for (m, _), count in cells.items() if m >= 88) / data["n_seq"]
+    one = sum(binom_pmf(k, 150) for k in range(88, 151))
+    assert one < share < 2 * one
+
+
+def test_readable_follows_the_family_p():
+    entry = {"read_test": {"p": 0.2, "each": {"N1": 0.04, "N3": 0.5, "LZ": 0.6}}}
+    assert readable(entry) == []                 # 지표 하나가 5% 안쪽이어도 종합 p가 크면 '읽힘'이 아니다
+    entry = {"read_test": {"p": 0.01, "each": {"N1": 0.004, "N3": 0.03, "LZ": 0.6}}}
+    assert readable(entry) == ["N1", "N3"]
+    assert read_cell({"read_test": {"p": 0.2}, "readable": []}) == "읽히지 않음 (p=.200)"
+    assert read_cell({"read_test": {"p": 0.0004}, "readable": ["N1", "LZ"]}) == "읽힘 (p<.001)"
+    assert read_cell({"read_test": {"p": 0.0004}, "readable": ["N1", "LZ"]}, reasons=True) == "읽힘: N1·LZ (p<.001)"
+
+
+def test_minp_test_and_the_shuffle_family():
+    """'가장 강한 것'끼리 견주기. 순서 섞기 기준으로 하면 한쪽 쏠림은 버릇으로 치지 않는다."""
+    null = {"A": [0.50, 0.52, 0.48, 0.55, 0.45, 0.50, 0.51, 0.49, 0.53, 0.47], "B": [20, 22, 21, 23, 19, 22, 21, 20, 24, 22]}
+    weak = minp_test({"A": 0.50, "B": 22}, null, lower=("B",))
+    assert weak["p"] > 0.5 and weak["n_null"] == 10 and set(weak["each"]) == {"A", "B"}
+    strong = minp_test({"A": 0.90, "B": 22}, null, lower=("B",))
+    assert strong["strongest"] == "A" and strong["each"]["A"] == pytest.approx(1 / 11) and strong["p"] < weak["p"]
+    low = minp_test({"A": 0.50, "B": 10}, null, lower=("B",))       # B는 작을수록 강한 지표
+    assert low["strongest"] == "B" and low["each"]["B"] == pytest.approx(1 / 11)
+    assert strong["p"] >= strong["each"]["A"] and low["p"] >= low["each"]["B"]   # 종합 p는 가장 작은 개별 p보다 작을 수 없다
+
+    rnd = random.Random(5)
+    goals = [rnd.getrandbits(1) for _ in range(150)]
+    biased = [0 if rnd.random() < 0.72 else 1 for _ in range(150)]            # 쏠림만 있음
+    alternating = [0]
+    for _ in range(149):
+        alternating.append(1 - alternating[-1] if rnd.random() < 0.75 else alternating[-1])   # 순서의 버릇
+    specs = [("N1", 1, False), ("N3", 3, True)]
+
+    def both(shots):
+        hits = {"N1": online_hits(shots, goals, 1), "N3": online_hits(shots, goals, 3, True)}
+        shuffled = shuffle_test(shots, goals, specs, {k: rate(v) for k, v in hits.items()}, n_shuffle=200, family=FAMILY)
+        return family_test(sum(hits["N1"]), sum(hits["N3"]), lz76(shots), 150), shuffled
+
+    against_random, shuffled = both(biased)
+    assert against_random["p"] < 0.01 and shuffled["family"]["p"] > 0.05      # 난수 기준으로는 읽히지만 순서의 버릇은 아니다
+    assert set(shuffled) == {"N1", "N3", "LZ", "family"} and len(shuffled["LZ"]["null"]) == 200
+    assert shuffled["LZ"]["observed"] == lz76(biased)
+    against_random, shuffled = both(alternating)
+    assert against_random["p"] < 0.01 and shuffled["family"]["p"] < 0.02      # 순서의 버릇은 두 기준 모두에서 뚜렷하다
+    # family를 주지 않으면 예전과 같은 결과만 낸다
+    assert set(shuffle_test(biased, goals, specs, {"N1": 0.6, "N3": 0.6}, n_shuffle=5)) == {"N1", "N3"}
 
 
 def test_lz_change_marks_only_large_differences():
@@ -143,6 +303,10 @@ def test_pooled_premise(results):
     assert pooled["tests"]["N1"]["p_gt"] < 0.01              # 네 명 중 두 명이 번갈아 차는 버릇이 뚜렷하다
     lz = pooled["lz"]
     assert lz["n_people"] == 4 and lz["null_lo"] < 1 < lz["null_hi"] and 0 < lz["p_lt"] <= 1
+    # 세 주 지표를 전체로 합쳐 함께 본 종합 p: 난수 수열 기준과 순서 섞기 기준
+    family = pooled["family"]
+    assert family["random"]["p"] < 0.01 and family["random"]["strongest"] in FAMILY
+    assert 0 < family["shuffle"]["p"] <= 1 and family["shuffle"]["n_null"] == 40
     assert abs(lz["mean"] - sum(r["quarters"][1]["lz"]["norm"] for r in results) / 4) < 1e-9
     # 사람마다 섞는 순서가 달라야 한다(같은 순서로 섞으면 합친 분포가 좁아지지 않는다).
     # 같은 수열(왼왼오오)을 찬 두 사람의 섞은 결과가 서로 달라야 한다.
@@ -157,7 +321,9 @@ def test_pooled_premise(results):
                                n_lz_ref=200) for i in range(4)]
     weak = pooled_premise(randoms)
     assert all(t["p_gt"] > 0.01 and t["shuffle"]["p"] > 0.01 for t in weak["tests"].values())
+    assert weak["family"]["random"]["p"] > 0.01 and weak["family"]["shuffle"]["p"] > 0.01
     assert pooled_premise([])["tests"] == {} and pooled_premise([])["lz"] is None
+    assert pooled_premise([])["family"] == {"random": None, "shuffle": None}
 
 
 def test_group_summary(results):
@@ -180,13 +346,18 @@ def test_sheet_and_code_give_the_same_analysis(tmp_path, sessions):
     from_sheet = load_dataset(files["trials"], files["sessions"]).sessions[0]
     from_code = load_dataset(codes=files["codes"]).sessions[0]
     assert from_sheet.source == "csv" and from_code.source == "code"
-    for key in ("shot", "keeper", "goal", "p1", "p1_hit", "p2_hit", "p3", "p3_hit", "p3_lvl", "gk_mode"):
+    for key in ("shot", "keeper", "goal", "p1", "p1_hit", "p2_hit", "p3", "p3_hit", "p3_lvl", "gk_mode", "gk_lvl"):
         assert from_sheet.column(key) == from_code.column(key) == s.column(key)
     a = analyze_session(from_sheet, n_shuffle=20, n_lz_ref=100)
     b = analyze_session(from_code, n_shuffle=20, n_lz_ref=100)
+    original = analyze_session(s, n_shuffle=20, n_lz_ref=100)
     for q in (1, 2, 3, 4):
         assert a["quarters"][q]["hit"] == b["quarters"][q]["hit"]
         assert a["quarters"][q]["lz"] == b["quarters"][q]["lz"]
+        # 결과 코드에는 슛과 골키퍼 방향만 들어 있지만, 예측기를 다시 돌려서 '읽고 뛴 판 / 찍은 판'까지 그대로 되살린다
+        assert a["quarters"][q]["contingency"] == b["quarters"][q]["contingency"] == original["quarters"][q]["contingency"]
+        assert a["quarters"][q]["read_test"] == b["quarters"][q]["read_test"]
+    assert original["quarters"][2]["contingency"]["n"] == 150
     assert from_code.meta["q_read"] == 5 and from_code.meta["q_changed"] == "예"
 
 
@@ -287,21 +458,32 @@ def test_tables_and_report(tmp_path, sessions, results):
     assert len(rows) == 4 * len(COMPARE_PAIRS) * (len(HIT_NAMES) + 1) and all(len(r) == len(header) for r in rows)
     assert sum(1 for r in rows if r[1] == "LZ") == 4 * len(COMPARE_PAIRS)
     group = group_summary(res)
-    header, rows = premise_table(res, group)                 # 참여자마다 예측기 5개와 LZ, 그리고 전체를 합친 것
-    assert len(rows) == 4 * (len(PREMISE) + 1) + len(PREMISE) + 1 and all(len(r) == len(header) for r in rows)
-    assert rows[-1][0] == rows[-2][0] == "전체(4명 합침)" and rows[-1][1] == "LZ(평균)"
+    header, rows = premise_table(res, group)                 # 참여자마다 예측기 5개, LZ, 종합. 그리고 전체를 합친 것
+    assert len(rows) == 5 * (len(PREMISE) + 2) and all(len(r) == len(header) for r in rows)
+    assert rows[-1][0] == rows[-2][0] == "전체(4명 합침)" and rows[-2][1] == "LZ(평균)" and rows[-1][1] == FAMILY_LABEL
+    assert all(isinstance(r[-1], float) and isinstance(r[-2], float) for r in rows if r[1] == FAMILY_LABEL)
     rows, quarters = table_rows(res[0])
     assert quarters == [1, 2, 3, 4] and [r[0][:2] for r in rows[:3]] == ["N1", "N3", "LZ"]   # 주 지표가 맨 위
-    text = build_report(res, data, group, [("판 기록", files["trials"])], {res[0]["pid"]: "p.png"})
-    for needle in ("## 1. 자료 목록", "표 2-1. 주 지표", "표 2-2. 실제로 받은 강화의 양", "골키퍼를 파고든 경우",
-                   "## 3. 전제 확인", "표 3-1. 참여자별 결과", "표 3-2. 전체 참여자를 합친 결과", "## 4. 쿼터 비교",
-                   "표 4-2. 주 지표: LZ 압축률의 변화", "## 7. 참여자별 기록", "그냥 느낌대로 찼어요",
-                   "중간부터 잘 막는 것 같았음", res[0]["pid"], "p.png"):
+    labels = [r[0] for r in rows]
+    # 묶음의 경계(위에 선을 긋는 행): 받은 강화, 수반성의 강도, 다른 예측기, 버릇 지표, (있으면) 터치 시간
+    assert [labels[i][:5] for i in TABLE_RULES[:4]] == ["받은 강화", "수반성의 ", "골키퍼 쪽", "왼쪽으로 "]
+    assert labels[3].startswith("세 지표 종합 판정") and len(rows) == TABLE_RULES[4]
+    by_label = {r[0]: r[1:] for r in rows}
+    assert by_label["수반성의 강도: 읽고 뛴 판 (비율)"][0] == by_label["읽고 뛴 판의 선방률"][3] == "–"   # 1·4쿼터는 해당 없음
+    assert " / 150 (" in by_label["수반성의 강도: 읽고 뛴 판 (비율)"][1]
+    text = build_report(res, data, group, [("판 기록", files["trials"])], {res[0]["pid"]: "p.png"}, baseline_sessions=20)
+    for needle in ("## 1. 자료 목록", "표 2-1. 주 지표", "표 2-2. 세 주 지표를 함께 본 '읽힘' 판정",
+                   "표 2-3. 실제로 받은 강화의 양", "골키퍼를 파고든 경우", "표 2-4. 수반성의 강도", "버릇 없이 반반으로 차는 가짜 키커 20명",
+                   "표 2-8. 버릇 지표", "## 3. 전제 확인", "표 3-1. 참여자별 결과", "종합 p (순서 섞기 기준)",
+                   "표 3-2. 전체 참여자를 합친 결과", "세 주 지표를 전체로 합쳐서 함께 본 종합 p", "## 4. 쿼터 비교",
+                   "표 4-2. 주 지표: LZ 압축률의 변화", "## 7. 참여자별 기록", "골키퍼가 쓴 문맥(수반성의 강도의 내역)",
+                   "그냥 느낌대로 찼어요", "중간부터 잘 막는 것 같았음", res[0]["pid"], "p.png"):
         assert needle in text
+    assert "%%" not in text and "%s" not in text and "%d" not in text      # 서식 문자가 그대로 남지 않았는지
     for pid, q, goals, n, _ in group["exploited"]:
         assert "참여자 %s, %d쿼터: 골 %d/%d" % (pid, q, goals, n) in text
     tables = [b for b in text.split("\n\n") if b.lstrip().startswith("|")]
-    assert len(tables) >= 18
+    assert len(tables) >= 21
     for block in tables:                                     # 표의 칸 수가 줄마다 같아야 한다
         widths = {line.count("|") for line in block.strip().splitlines()}
         assert len(widths) == 1, block[:200]

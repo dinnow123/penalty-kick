@@ -1,7 +1,10 @@
 """분석에 쓰는 지표와 검정. 추가 패키지 없이 Python 기본 기능만 쓴다."""
 
+import json
 import math
+import os
 import random
+from bisect import bisect_left, bisect_right
 
 from .predictor import ContextPredictor
 
@@ -222,21 +225,28 @@ def online_hits(shots, goals, k, use_outcome=False, seed=0, window=None, min_mar
     return hits
 
 
-def shuffle_test(shots, goals, specs, observed, n_shuffle=1000, seed=20261205):
+def shuffle_test(shots, goals, specs, observed, n_shuffle=1000, seed=20261205, family=()):
     """순서를 섞은 수열에서의 적중률 분포와 실제 적중률을 비교한다.
 
     순서를 섞으면 '왼쪽을 더 자주 찬다' 같은 쏠림은 남고 순서에 든 버릇만 사라진다.
     실제 적중률이 섞은 분포보다 높으면 순서에 버릇이 있다는 뜻이다.
     shots/goals는 한 쿼터의 기록. 결과(goals)의 자리는 그대로 두고 슛의 순서만 섞는다.
     specs: [(이름, k, 결과 포함 여부)], observed: {이름: 실제 적중률}
+
+    family에 지표 이름들을 주면(예: ("N1", "N3", "LZ")) 그 지표들 가운데 가장 강한 것을 섞은 수열들의
+    '가장 강한 것'과 견준 종합 p값도 낸다(결과의 "family"). "LZ"가 들어 있으면 섞은 수열의 LZ 복잡도도
+    구한다(결과의 "LZ". 값은 조각 수이고 작을수록 규칙적).
     """
     rnd = random.Random(seed)
     null = {name: [] for name, _, _ in specs}
+    lz_null = []
     perm = list(shots)
     for i in range(n_shuffle):
         rnd.shuffle(perm)
         for name, k, wo in specs:
             null[name].append(rate(online_hits(perm, goals, k, wo, seed=i)))
+        if "LZ" in family:
+            lz_null.append(lz76(perm))
     out = {}
     for name, _, _ in specs:
         dist = sorted(null[name])
@@ -249,4 +259,188 @@ def shuffle_test(shots, goals, specs, observed, n_shuffle=1000, seed=20261205):
             "null_95": dist[int(0.95 * len(dist)) - 1],
             "p": (1 + sum(1 for v in dist if v >= obs - 1e-12)) / (len(dist) + 1),
         }
+    if lz_null:
+        dist = sorted(lz_null)
+        c = lz76(shots)
+        out["LZ"] = {"observed": c, "n": len(shots), "null": lz_null, "null_mean": sum(dist) / len(dist),
+                     "null_05": dist[int(0.05 * len(dist))], "p": (1 + bisect_right(dist, c)) / (len(dist) + 1)}
+    if family and n_shuffle:
+        out["family"] = minp_test({name: out[name]["observed"] for name in family},
+                                  {name: out[name]["null"] for name in family}, lower=("LZ",))
     return out
+
+
+# ---------- 여러 지표를 함께 볼 때: '가장 강한 것'끼리 견주기 ----------
+
+FAMILY = ("N1", "N3", "LZ")       # '읽힘' 판정에 함께 쓰는 주 지표 셋
+
+
+def minp_test(observed, null, lower=()):
+    """여러 지표 가운데 가장 강한 것을, 귀무 분포에서 같은 방식으로 뽑은 '가장 강한 것'과 견준다.
+
+    지표를 여러 개 보면 그중 하나쯤은 우연히 강하게 나온다. 그래서 지표마다 따로 판정하지 않고, 지표별 p값 가운데
+    가장 작은 것(가장 강한 지표)을 통계량으로 삼아 귀무 분포의 회차마다 똑같이 구한 '가장 작은 p값'과 견준다
+    (min-p 순열 검정). 이렇게 하면 지표가 몇 개든 우연히 걸리는 비율이 정한 수준(5%)을 넘지 않는다.
+
+    observed: {이름: 실제 값}, null: {이름: [귀무 분포의 값 B개. 같은 회차는 같은 자리]},
+    lower: 값이 작을수록 강한(읽히는) 지표의 이름들.
+    돌려주는 것: p(종합 p값), each(지표별 p값), strongest(가장 강한 지표).
+    """
+    names = [name for name in observed if name in null]
+    size = len(null[names[0]])
+    each, minp = {}, [1.0] * size
+    for name in names:
+        sign = -1.0 if name in lower else 1.0
+        values = [sign * v for v in null[name]]
+        ordered = sorted(values)
+        obs = sign * observed[name]
+        each[name] = (1 + size - bisect_left(ordered, obs - 1e-12)) / (size + 1)
+        for b, v in enumerate(values):
+            # 실제 값까지 한데 놓고 매긴 순위(자기 자신 포함). 실제 값과 귀무 회차를 똑같이 다룬다.
+            p = (size - bisect_left(ordered, v - 1e-12) + (1 if obs >= v - 1e-12 else 0)) / (size + 1)
+            if p < minp[b]:
+                minp[b] = p
+    stat = min(each.values())
+    return {"p": (1 + sum(1 for v in minp if v <= stat + 1e-12)) / (size + 1), "each": each,
+            "strongest": min(names, key=lambda name: each[name]), "n_null": size}
+
+
+NULL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "read_null_%d.json")   # 저장해 둔 큰 기준 분포
+NULL_SEED = 20261205
+
+
+def null_triples(n, count, seed=NULL_SEED, chunk=0):
+    """길이 n인 난수 수열 count개 각각의 주 지표 셋 (N1 적중 수, N3 적중 수, LZ 조각 수).
+
+    '아무 버릇 없이 반반으로 찼을 때 세 지표가 어떻게 나오는가'의 기준이다. 골/선방도 반반으로 뽑는다(슛이 무작위면
+    골키퍼가 무엇이든 골은 반반이고, 어떤 예측기든 적중 수는 정확히 이항분포를 따른다). chunk마다 다른 난수 흐름을 쓴다.
+    """
+    rnd = random.Random(seed * 1000003 + 17 * n + 5 + 104729 * chunk)
+    out = []
+    for i in range(count):
+        shots = [rnd.getrandbits(1) for _ in range(n)]
+        goals = [rnd.getrandbits(1) for _ in range(n)]
+        out.append((sum(online_hits(shots, goals, 1, False, seed=2 * i + 31 * chunk)),
+                    sum(online_hits(shots, goals, 3, True, seed=2 * i + 1 + 31 * chunk)), lz76(shots)))
+    return out
+
+
+_FAMILY_REFERENCE = {}
+
+
+def family_reference(n, n_ref=2000, seed=NULL_SEED):
+    """길이 n인 난수 수열 n_ref개의 주 지표 셋 목록. 같은 길이는 한 번만 계산한다.
+
+    저장해 둔 큰 기준 분포가 없는 판수에서 판정할 때와, 전체 참여자를 합친 판정에서 '참여자 수만큼 뽑아 더하기'에 쓴다.
+    """
+    key = (n, n_ref, seed)
+    if key not in _FAMILY_REFERENCE:
+        _FAMILY_REFERENCE[key] = null_triples(n, n_ref, seed)
+    return _FAMILY_REFERENCE[key]
+
+
+def null_cells(triples):
+    """수열별 주 지표 셋을 판정에 필요한 만큼만 줄인 표: {(N1·N3 중 큰 적중 수, LZ 조각 수): 수열 수}."""
+    cells = {}
+    for k1, k3, c in triples:
+        key = (max(k1, k3), c)
+        cells[key] = cells.get(key, 0) + 1
+    return cells
+
+
+def load_null_cells(n):
+    """저장해 둔 큰 기준 분포(analysis/make_read_null.py가 만든 것)를 읽는다. 그 판수의 파일이 없으면 None."""
+    path = NULL_FILE % n
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    return {(m, c): count for m, c, count in data["cells"]}
+
+
+def _lz_p(table, c):
+    """기준 난수 수열 가운데 LZ 조각 수가 c 이하인 비율(0이 되지 않게 분자와 분모에 1을 더한다)."""
+    i = bisect_right(table["lz_values"], c)
+    return (1 + (table["lz_cum"][i - 1] if i else 0)) / (table["n_ref"] + 1)
+
+
+def _null_table(n, cells):
+    """기준 분포를 판정에 쓰기 좋게 정리한다: 이항 꼬리 확률, LZ의 누적 분포, '가장 강한 지표의 p값'의 누적 분포."""
+    total = sum(cells.values())
+    sf = [0.0] * (n + 2)                           # sf[k] = P(적중 수 >= k), 적중 확률 50%
+    for k in range(n, -1, -1):
+        sf[k] = sf[k + 1] + binom_pmf(k, n)
+    lz_counts = {}
+    for (_, c), count in cells.items():
+        lz_counts[c] = lz_counts.get(c, 0) + count
+    table = {"n": n, "n_ref": total, "sf": sf, "lz_values": sorted(lz_counts), "lz_cum": []}
+    run = 0
+    for c in table["lz_values"]:
+        run += lz_counts[c]
+        table["lz_cum"].append(run)
+    stats = {}
+    for (m, c), count in cells.items():
+        stat = min(min(1.0, sf[m]), _lz_p(table, c))
+        stats[stat] = stats.get(stat, 0) + count
+    table["stat_values"] = sorted(stats)
+    table["stat_cum"] = []
+    run = 0
+    for stat in table["stat_values"]:
+        run += stats[stat]
+        table["stat_cum"].append(run)
+    return table
+
+
+_FAMILY_NULL = {}
+
+
+def family_null(n, n_ref=None, seed=NULL_SEED):
+    """'읽힘' 판정의 기준 분포.
+
+    n_ref를 주지 않으면 저장해 둔 큰 기준 분포(150판은 난수 수열 20만 개)를 쓰고, 그 판수의 파일이 없으면 2,000개를
+    그 자리에서 만든다. n_ref를 주면 그만큼을 그 자리에서 만든다(시험용).
+    """
+    key = (n, n_ref, seed)
+    if key not in _FAMILY_NULL:
+        cells = load_null_cells(n) if n_ref is None else None
+        if cells is None:
+            cells = null_cells(family_reference(n, n_ref or 2000, seed))
+        _FAMILY_NULL[key] = _null_table(n, cells)
+    return _FAMILY_NULL[key]
+
+
+def family_test(k1, k3, c, n, n_ref=None, seed=NULL_SEED):
+    """한 쿼터의 수열이 '읽히는가'를 세 주 지표(N1, N3, LZ)를 함께 보고 판정한다.
+
+    k1, k3: N1·N3의 적중 수, c: LZ 조각 수, n: 판수.
+    지표마다 '버릇이 없을 때 우연히 이만큼 강하게 나올 확률'을 구한다(N1·N3은 적중 수가 이만큼 이상일 정확한 이항
+    확률, LZ는 기준 난수 수열 가운데 조각 수가 이만큼 이하인 비율). 그 셋 가운데 가장 작은 값(가장 강한 지표)을,
+    같은 길이의 난수 수열들에서 똑같이 구한 '가장 강한 것'의 분포와 견준 것이 종합 p다. p가 5%보다 작으면 읽힌다고 본다.
+    이렇게 하면 무작위로 차는 사람이 한 쿼터에서 읽힌다고 나올 확률이 지표 수와 상관없이 5%를 넘지 않는다
+    (지표를 따로따로 5%로 보면 9%쯤 된다).
+    """
+    table = family_null(n, n_ref, seed)
+    each = {"N1": min(1.0, table["sf"][k1]), "N3": min(1.0, table["sf"][k3]), "LZ": _lz_p(table, c)}
+    stat = min(each.values())
+    i = bisect_right(table["stat_values"], stat * (1 + 1e-9))
+    p = (1 + (table["stat_cum"][i - 1] if i else 0)) / (table["n_ref"] + 1)
+    return {"p": p, "stat": stat, "each": each, "strongest": min(FAMILY, key=lambda name: each[name]),
+            "n_ref": table["n_ref"]}
+
+
+def family_thresholds(n, alpha=0.05, n_ref=None, seed=NULL_SEED):
+    """종합 판정이 '읽힘'이 되는 경계(설명용).
+
+    hits    다른 두 지표가 평범할 때, N1(또는 N3)이 이만큼 이상 맞혀야 읽힘이 된다.
+    pieces  다른 두 지표가 평범할 때, LZ 조각 수가 이 값 이하여야 읽힘이 된다.
+    rate    기준 분포의 난수 수열 가운데 읽힘으로 판정되는 비율(버릇이 없을 때 잘못 읽힘으로 나올 확률).
+            지표의 값이 띄엄띄엄해서 alpha에 딱 맞지 않고 그보다 조금 작다.
+    지표를 하나만 볼 때의 경계(critical_count)보다 조금 엄격하다. 없으면 None.
+    """
+    table = family_null(n, n_ref, seed)
+    half = table["n_ref"] / 2
+    mid = next(c for c, cum in zip(table["lz_values"], table["lz_cum"]) if cum >= half)     # LZ 조각 수의 중앙값
+    hits = next((k for k in range(n // 2, n + 1) if family_test(k, n // 2, mid, n, n_ref, seed)["p"] < alpha), None)
+    pieces = next((c for c in range(mid, 0, -1) if family_test(n // 2, n // 2, c, n, n_ref, seed)["p"] < alpha), None)
+    flagged = max([cum for cum in table["stat_cum"] if (1 + cum) / (table["n_ref"] + 1) < alpha], default=0)
+    return {"hits": hits, "pieces": pieces, "lz_median": mid, "rate": flagged / table["n_ref"]}

@@ -5,7 +5,7 @@
     python analysis/simulate.py                 # 키커마다 200세션
     python analysis/simulate.py --sessions 50   # 빠르게
 결과
-    data/sim/simulation_report.md   표 모음(예측기 적중률, 주 지표 N1·N3·LZ, 자동 판정이 나오는 비율, 구분력)
+    data/sim/simulation_report.md   표 모음(예측기 적중률, 주 지표 N1·N3·LZ, 자동 판정이 나오는 비율, 수반성의 강도, 구분력)
     data/sim/trials.csv, sessions.csv, codes.txt   키커마다 한 세션씩(분석 스크립트 시험용)
 """
 
@@ -19,10 +19,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from pk.analysis import ALPHA, EXPLOITED, analyze_session, hit_rate    # noqa: E402
-from pk.engine import PREDICTOR_WINDOW                                # noqa: E402
+from pk.engine import KEEPER_MIN_CHI, PREDICTOR_WINDOW                # noqa: E402
 from pk.kickers import KICKER_KINDS, make_kicker                      # noqa: E402
-from pk.metrics import (binom_pmf, critical_count, power_one_sample,   # noqa: E402
-                        power_two_sample, rate)
+from pk.metrics import (binom_pmf, critical_count, family_null, family_test, family_thresholds,   # noqa: E402
+                        lz76, lz_reference, online_hits, power_one_sample, power_two_sample, rate)
 from pk.records import (code_from_session, random_pid, simulate_session,   # noqa: E402
                         write_sessions_csv, write_trials_csv)
 
@@ -48,13 +48,17 @@ def pct(x):
 
 HITS = ("p1", "p2", "p3", "k4", "k5", "n1", "n3")
 MEASURES = ("goal",) + HITS + ("lz", "alt")
-FLAGS = ("read", "read_n1", "read_n3", "read_lz", "exploit")      # 자동 판정이 나온 세션의 비율
+# 자동 판정이 나온 세션의 비율. read = 세 주 지표를 함께 본 판정(지금 방식), read_any = 지표를 따로따로 본 판정(예전 방식),
+# read_n1 등 = 그 지표 하나만 봤을 때
+FLAGS = ("read", "read_any", "read_n1", "read_n3", "read_lz", "exploit")
+READING = (2, 3)                                                  # 골키퍼가 읽고 뛰는 쿼터
 
 
 def run_many(kind, n_sessions, predictor_options=None, analyze=True):
     """한 종류의 키커로 여러 세션을 돌려 쿼터별 평균을 낸다. analyze=False면 골 성공률과 블록만(빠르다)."""
     rnd = random.Random(1000 + KICKER_KINDS.index(kind))   # 키커 종류마다 다른 참여자 ID들
     acc = {q: {m: [] for m in MEASURES + FLAGS} for q in (1, 2, 3, 4)}
+    cont = {q: {"share": [], "n_read": 0, "saves_read": 0, "n_guess": 0, "saves_guess": 0} for q in READING}
     blocks = {m: [[] for _ in range(20)] for m in ("p1", "p3", "goal")}
     first = None
     for i in range(n_sessions):
@@ -79,15 +83,50 @@ def run_many(kind, n_sessions, predictor_options=None, analyze=True):
                 acc[q][m].append(hit_rate(r, q, m.upper()))
             acc[q]["lz"].append(e["lz"]["norm"])
             acc[q]["alt"].append(e["alt"])
+            alone = {"N1": e["p_gt"]["N1"] < ALPHA, "N3": e["p_gt"]["N3"] < ALPHA,
+                     "LZ": e["lz"]["norm"] < e["lz"]["ref_lo"]}
             acc[q]["read"].append(1 if e["readable"] else 0)
-            acc[q]["read_n1"].append(1 if e["p_gt"]["N1"] < ALPHA else 0)
-            acc[q]["read_n3"].append(1 if e["p_gt"]["N3"] < ALPHA else 0)
-            acc[q]["read_lz"].append(1 if "LZ" in e["readable"] else 0)
+            acc[q]["read_any"].append(1 if any(alone.values()) else 0)
+            acc[q]["read_n1"].append(1 if alone["N1"] else 0)
+            acc[q]["read_n3"].append(1 if alone["N3"] else 0)
+            acc[q]["read_lz"].append(1 if alone["LZ"] else 0)
             acc[q]["exploit"].append(1 if e["reinforce"]["status"] == EXPLOITED else 0)
+            c = e["contingency"]
+            if q in cont and c["applies"]:
+                cont[q]["share"].append(c["read_rate"])
+                for name in ("n_read", "saves_read", "n_guess", "saves_guess"):
+                    cont[q][name] += c[name]
     mean = {q: {m: st.mean(v) for m, v in acc[q].items() if v} for q in acc}
     sd = {q: {m: st.pstdev(v) for m, v in acc[q].items() if v} for q in acc}
     block_mean = {m: [st.mean(v) for v in blocks[m]] for m in blocks}
-    return {"mean": mean, "sd": sd, "blocks": block_mean, "first": first, "raw": acc}
+    return {"mean": mean, "sd": sd, "blocks": block_mean, "first": first, "raw": acc, "cont": cont}
+
+
+def chance_rate_check(n=150, n_seq=20000, seed=4242):
+    """버릇 없는 난수 수열 n_seq개(기준 분포를 만들 때 쓰지 않은 것)에서 '읽힘'으로 나오는 비율.
+
+    돌려주는 것: (세 주 지표를 함께 본 판정의 비율, 지표를 따로따로 5%로 본 예전 방식의 비율)
+    """
+    rnd = random.Random(seed)
+    crit = critical_count(n)
+    ref = lz_reference(n)
+    lz_low = ref[int(0.025 * len(ref))]                 # 예전 방식: 조각 수가 난수 수열의 95% 범위보다 적으면 읽힘
+    together = separately = 0
+    for i in range(n_seq):
+        shots = [rnd.getrandbits(1) for _ in range(n)]
+        goals = [rnd.getrandbits(1) for _ in range(n)]
+        k1 = sum(online_hits(shots, goals, 1, False, seed=3 * i))
+        k3 = sum(online_hits(shots, goals, 3, True, seed=3 * i + 1))
+        c = lz76(shots)
+        together += family_test(k1, k3, c, n)["p"] < ALPHA
+        separately += (k1 >= crit or k3 >= crit or c < lz_low)
+    return together / n_seq, separately / n_seq
+
+
+def share_range(values):
+    """가운데 95% 범위(값이 적으면 최소~최대)."""
+    values = sorted(values)
+    return values[int(0.025 * len(values))], values[max(0, int(0.975 * len(values)) - 1)]
 
 
 def section_discrimination(lines, random_result):
@@ -128,7 +167,9 @@ def main():
     lines = ["# 가짜 키커 검증 결과\n",
              "키커마다 %d세션(각 600판)을 돌린 평균이다. P1~P3(골키퍼 쪽 기록)과 K4·K5(더 긴 예측기, k=4, 5)는 최근 %d판만 세고, "
              "주 지표인 N1·N3은 쿼터마다 빈 표에서 새로 배운다. LZ는 같은 길이 난수 수열의 평균을 1로 둔 압축률이다.\n"
-             % (args.sessions, PREDICTOR_WINDOW)]
+             % (args.sessions, PREDICTOR_WINDOW),
+             "골키퍼(P1~P3)는 '비례' 기준으로 뛴다: 두 쪽 횟수의 차이²이 %g × 횟수 이상인 문맥만 쓰고(차이가 √횟수 이상), 그런 문맥이 없으면 "
+             "무작위로 뛴다. 분석용 예측기(N1~N3, K4·K5)는 조금이라도 많이 나온 쪽을 고르는 예전 규칙 그대로다.\n" % KEEPER_MIN_CHI]
     results = {}
     for kind in KICKER_KINDS:
         results[kind] = run_many(kind, args.sessions)
@@ -158,17 +199,56 @@ def main():
                 " | ".join(pct(m[k]) for k in ("goal", "p1", "p2", "p3", "k4", "k5", "alt"))))
     lines.append("")
 
+    limits = family_thresholds(150)
     lines.append("## 표 2-2. 자동 판정이 나오는 비율\n")
-    lines.append("한 쿼터(150판)의 기록만으로 '읽힘'(N1이나 N3의 적중률이 50%보다 뚜렷이 높거나 LZ가 난수 범위보다 낮음)과 "
-                 "'골키퍼를 파고든 경우'(읽는 골키퍼의 쿼터에서 골 성공률이 50%보다 뚜렷이 높음)가 표시된 세션의 비율이다. "
-                 "무작위 키커의 줄이 '아무 버릇도 없는데 잘못 표시되는 비율'이다.\n")
-    lines.append("| 가짜 키커 | 1쿼터 읽힘 (N1 / N3 / LZ 각각) | 2쿼터 읽힘 | 3쿼터 읽힘 | 4쿼터 읽힘 | 2쿼터 파고듦 | 3쿼터 파고듦 |")
-    lines.append("|---|---|---|---|---|---|---|")
+    lines.append("한 쿼터(150판)의 기록만으로 '읽힘'과 '골키퍼를 파고든 경우'(읽는 골키퍼의 쿼터에서 골 성공률이 50%보다 뚜렷이 높음)가 "
+                 "표시된 세션의 비율이다. 무작위 키커의 줄이 '아무 버릇도 없는데 잘못 표시되는 비율'이다.\n")
+    lines.append("'읽힘'은 세 주 지표(N1·N3·LZ)를 함께 보고 판정한다: 셋 가운데 가장 강한 것을 같은 길이 난수 수열 %s개의 '가장 강한 것'과 "
+                 "견준 종합 p가 .05보다 작을 때다(150판이면 대략 N1이나 N3이 %d판 이상 맞히거나 LZ 조각 수가 %d개 이하). "
+                 "괄호 안은 견주어 보려고 적은 예전 방식이다: 지표를 따로따로 5%% 수준으로 봐서 하나라도 걸리면 읽힘(N1·N3은 %d판 이상, "
+                 "LZ 조각 수는 %d개 이하), 그리고 지표 하나씩만 봤을 때 걸리는 비율.\n"
+                 % ("{:,}".format(family_null(150)["n_ref"]), limits["hits"], limits["pieces"], critical_count(150),
+                    lz_reference(150)[int(0.025 * len(lz_reference(150)))] - 1))
+    lines.append("| 가짜 키커 | 1쿼터 읽힘 | (예전 방식: 하나라도 / N1 / N3 / LZ) | 2쿼터 읽힘 (예전) | 3쿼터 읽힘 (예전) | 4쿼터 읽힘 (예전) | 2쿼터 파고듦 | 3쿼터 파고듦 |")
+    lines.append("|---|---|---|---|---|---|---|---|")
     for kind in KICKER_KINDS:
         m = results[kind]["mean"]
-        lines.append("| %s | %s (%s / %s / %s) | %s | %s | %s | %s | %s |" % (
-            results[kind]["first"].label, pct(m[1]["read"]), pct(m[1]["read_n1"]), pct(m[1]["read_n3"]), pct(m[1]["read_lz"]),
-            pct(m[2]["read"]), pct(m[3]["read"]), pct(m[4]["read"]), pct(m[2]["exploit"]), pct(m[3]["exploit"])))
+        lines.append("| %s | %s | (%s / %s / %s / %s) | %s (%s) | %s (%s) | %s (%s) | %s | %s |" % (
+            results[kind]["first"].label, pct(m[1]["read"]), pct(m[1]["read_any"]), pct(m[1]["read_n1"]), pct(m[1]["read_n3"]),
+            pct(m[1]["read_lz"]), pct(m[2]["read"]), pct(m[2]["read_any"]), pct(m[3]["read"]), pct(m[3]["read_any"]),
+            pct(m[4]["read"]), pct(m[4]["read_any"]), pct(m[2]["exploit"]), pct(m[3]["exploit"])))
+    lines.append("")
+    m = results["random"]["mean"]
+    total = 4 * args.sessions
+    lines.append("무작위 키커 %d세션에서 '읽힘'이 나온 비율(쿼터당 우연 비율): " % args.sessions
+                 + ", ".join("%d쿼터 %s" % (q, pct(m[q]["read"])) for q in (1, 2, 3, 4))
+                 + ", 네 쿼터 평균 %s. 예전 방식으로는 %s, 평균 %s. (쿼터 %d개에서 잰 비율이라 5%% 근처에서 ±%.1f%%p쯤은 우연히 오르내린다)\n"
+                 % (pct(st.mean(m[q]["read"] for q in (1, 2, 3, 4))),
+                    ", ".join(pct(m[q]["read_any"]) for q in (1, 2, 3, 4)), pct(st.mean(m[q]["read_any"] for q in (1, 2, 3, 4))),
+                    total, 100 * 1.96 * math.sqrt(0.05 * 0.95 / total)))
+    n_seq = 100 * args.sessions
+    together, separately = chance_rate_check(150, n_seq)
+    lines.append("더 정확히 보려고 150판짜리 난수 수열 %s개(기준 분포를 만들 때 쓰지 않은 것)로 따로 쟀다: 세 지표를 함께 본 판정 %s, "
+                 "지표를 따로 본 예전 방식 %s.\n" % ("{:,}".format(n_seq), pct(together), pct(separately)))
+    print("확인: 난수 수열의 읽힘 비율", flush=True)
+
+    lines.append("## 표 2-3. 수반성의 강도: 골키퍼가 읽고 뛴 판의 비율과 그 판의 선방률\n")
+    lines.append("읽는 골키퍼의 쿼터에서, 기준에 드는 문맥으로 방향을 정한 판이 '읽고 뛴 판'이고 그런 문맥이 없어 무작위로 뛴 판이 '찍은 판'이다. "
+                 "읽고 뛴 판의 비율은 세션 평균(괄호 안은 세션들의 가운데 95%), 선방률은 모든 세션의 판을 합친 값이다. "
+                 "버릇이 없어도(무작위 키커) 기준을 우연히 넘는 문맥이 생겨서 읽고 뛴 판이 적지 않지만, 그 판의 선방률은 50%다. "
+                 "즉 '읽고 뛴 판의 비율'만으로는 버릇의 강도를 알 수 없고 그 판의 선방률과 함께 봐야 한다. "
+                 "선방률이 50%보다 낮은 줄은 골키퍼가 읽은 것과 반대로 찬 경우다.\n")
+    lines.append("| 가짜 키커 | 2쿼터(P1) 읽고 뛴 판 | 2쿼터 읽고 뛴 판의 선방률 | 2쿼터 찍은 판의 선방률 | 3쿼터(P3) 읽고 뛴 판 | 3쿼터 읽고 뛴 판의 선방률 | 3쿼터 찍은 판의 선방률 |")
+    lines.append("|---|---|---|---|---|---|---|")
+    for kind in KICKER_KINDS:
+        cells = []
+        for q in READING:
+            c = results[kind]["cont"][q]
+            lo, hi = share_range(c["share"])
+            cells.append("%s (%s~%s)" % (pct(st.mean(c["share"])), pct(lo), pct(hi)))
+            cells.append(pct(c["saves_read"] / c["n_read"]) if c["n_read"] else "–")
+            cells.append(pct(c["saves_guess"] / c["n_guess"]) if c["n_guess"] >= 30 else "– (%d판)" % c["n_guess"])
+        lines.append("| %s | %s |" % (results[kind]["first"].label, " | ".join(cells)))
     lines.append("")
 
     raw = results["random"]["raw"]

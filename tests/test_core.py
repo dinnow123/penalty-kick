@@ -172,6 +172,31 @@ def test_reading_keeper_is_fixed_before_the_shot():
                 assert row["goal"] == 1 - plan["save"]
 
 
+def test_keeper_level_is_recorded_and_restored_from_a_code():
+    """판마다 골키퍼가 어느 문맥으로 뛰었는지(gk_lvl) 기록하고, 결과 코드에서도 그대로 되살아난다."""
+    s = simulate_session(make_kicker("alt60", seed=5), "LVLA2345")
+    for r in s.trials:
+        if r["gk_mode"] == "sched":
+            assert r["gk_lvl"] == ""                                       # 선택과 무관한 쿼터에는 단계가 없다
+        else:
+            assert r["gk_lvl"] == r[r["gk_mode"].lower() + "_lvl"] != ""   # 그 판의 골키퍼였던 예측기의 단계
+    assert {r["gk_mode"] for r in s.quarter(2)} == {"P1"} and {r["gk_mode"] for r in s.quarter(3)} == {"P3"}
+    assert {r["gk_lvl"] for r in s.quarter(2)} <= {"k1", "k0", "rand"}
+    assert {r["gk_lvl"] for r in s.quarter(3)} <= {"k3o", "k2o", "k1o", "k0o", "k0", "rand"}
+    assert "rand" in s.column("gk_lvl", 3) and "k3o" in s.column("gk_lvl", 3)
+    restored = session_from_code(code_from_session(s))                     # 코드에는 슛과 골키퍼 방향만 들어 있다
+    assert restored.column("gk_lvl") == s.column("gk_lvl") and restored.meta["code_keeper_mismatch"] == []
+    assert check_integrity(restored)["ok"]
+    # 왼왼오오만 차면 2쿼터 골키퍼(P1)는 기준에 드는 문맥이 없어 전부 찍고, 3쿼터 골키퍼(P3)는 읽는다
+    p = simulate_session(make_kicker("pattern", seed=1), "LVLB2345")
+    assert set(p.column("gk_lvl", 2)) == {"rand"} and "rand" not in p.column("gk_lvl", 3)[30:]
+    # 기록의 단계를 바꿔 놓으면 검증에서 걸린다
+    rows = [dict(r) for r in s.trials]
+    rows[200]["gk_lvl"] = "k1" if rows[200]["gk_lvl"] != "k1" else "rand"
+    bad = check_integrity(type(s)(s.pid, rows, "sim", n_per_quarter=150))
+    assert not bad["ok"] and bad["mismatch"] == {"gk_lvl": [201]}
+
+
 def test_make_schedule_exact_counts():
     rnd = random.Random(2)
     for _ in range(200):
@@ -434,7 +459,7 @@ def test_mode_flip_kicker_flips_when_told():
 def test_oracle_kicker_shows_a_deterministic_keeper_can_be_beaten():
     from pk.kickers import OracleKicker
     s = simulate_session(OracleKicker(1), "KQ7M2XPA")
-    assert sum(s.column("goal", 2)) / 150 > 0.7                   # P1 골키퍼 상대
-    assert sum(s.column("goal", 3)) / 150 > 0.9                   # P3 골키퍼 상대
+    assert sum(s.column("goal", 2)) / 150 > 0.65                  # P1 골키퍼 상대("비례" 기준에서도 70% 안팎)
+    assert sum(s.column("goal", 3)) / 150 > 0.8                   # P3 골키퍼 상대
     assert sum(s.column("goal", 1)) == 75                         # 무관한 쿼터는 무엇을 해도 50%
     assert check_integrity(s)["ok"]

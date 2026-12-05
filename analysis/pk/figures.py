@@ -338,9 +338,9 @@ def participant_page(result, path):
     fig.legend(handles=curve_legend_handles(n_block), loc="upper left", bbox_to_anchor=(left - 0.008, 0.927),
                ncol=4, frameon=False, fontsize=7.5, handlelength=2.0, columnspacing=1.5, borderpad=0.2,
                labelcolor=INK2, handletextpad=0.5)
-    ax_curve = fig.add_axes([left, 0.756, width, 0.118])
+    ax_curve = fig.add_axes([left, 0.766, width, 0.108])
     _curve_panel(ax_curve, result)
-    ax_goal = fig.add_axes([left, 0.690, width, 0.048])
+    ax_goal = fig.add_axes([left, 0.706, width, 0.044])
     _goal_panel(ax_goal, result)
 
     # 쿼터별 주 지표(N1, N3, LZ)와 받은 강화(골 성공률), 골키퍼 쪽 기록(P1, P3)
@@ -349,12 +349,12 @@ def participant_page(result, path):
     xs = [left, left + w + gap, left + 2 * (w + gap) + spacer - gap]
     x_right = xs[2] + w + spacer
     xs += [x_right, x_right + w + gap, x_right + 2 * (w + gap)]
-    y_panel, h_panel = 0.528, 0.068
-    fig.text(left, 0.644, "주 지표: 쿼터별 N1 · N3 적중률과 LZ 압축률", fontsize=9.5, color=INK, ha="left", va="top")
-    fig.text(left, 0.628, "N1·N3은 쿼터마다 새로 배운 예측기. LZ의 띠는 난수 수열의 95% 범위",
+    y_panel, h_panel = 0.552, 0.062
+    fig.text(left, 0.662, "주 지표: 쿼터별 N1 · N3 적중률과 LZ 압축률", fontsize=9.5, color=INK, ha="left", va="top")
+    fig.text(left, 0.646, "N1·N3은 쿼터마다 새로 배운 예측기. LZ의 띠는 난수 수열의 95% 범위",
              fontsize=7.5, color=INK2, ha="left", va="top")
-    fig.text(x_right, 0.644, "받은 강화와 골키퍼 쪽 기록", fontsize=9.5, color=INK, ha="left", va="top")
-    fig.text(x_right, 0.628, "띠: 골키퍼가 읽고 뛴 쿼터(2쿼터 P1, 3쿼터 P3).  겹동그라미: 파고듦",
+    fig.text(x_right, 0.662, "받은 강화와 골키퍼 쪽 기록", fontsize=9.5, color=INK, ha="left", va="top")
+    fig.text(x_right, 0.646, "띠: 골키퍼가 읽고 뛴 쿼터(2쿼터 P1, 3쿼터 P3).  겹동그라미: 파고듦",
              fontsize=7.5, color=INK2, ha="left", va="top")
     vals = [v for q in result["quarters"].values() for name in ("N1", "N3", "P1", "P3") for v in q["ci"][name]]
     vals += [v for q in result["quarters"].values() for v in q["reinforce"]["ci"]]
@@ -366,22 +366,22 @@ def participant_page(result, path):
     _quarter_panels(axes[4:6], result, ("P1", "P3"), lo, hi, labels_on=False)
     for ax in axes:
         ax.set_xlabel("")
-    fig.text(left + width / 2, 0.504, "쿼터", fontsize=7.5, color=INK2, ha="center", va="top")
+    fig.text(left + width / 2, 0.529, "쿼터", fontsize=7.5, color=INK2, ha="center", va="top")
 
     # 이어 찬 길이의 분포
-    fig.text(left, 0.482, "같은 쪽을 이어 찬 길이의 분포", fontsize=9.5, color=INK, ha="left", va="top")
+    fig.text(left, 0.509, "같은 쪽을 이어 찬 길이의 분포", fontsize=9.5, color=INK, ha="left", va="top")
     n_q = len(result["quarters"])
     w4 = (width - gap * (n_q - 1)) / n_q
-    run_axes = [fig.add_axes([left + i * (w4 + gap), 0.400, w4, 0.054]) for i in range(n_q)]
+    run_axes = [fig.add_axes([left + i * (w4 + gap), 0.435, w4, 0.046]) for i in range(n_q)]
     _run_panels(run_axes, result)
-    fig.text(left + width / 2, 0.377, "이어 찬 길이(판)", fontsize=7.5, color=INK2, ha="center", va="top")
+    fig.text(left + width / 2, 0.413, "이어 찬 길이(판)", fontsize=7.5, color=INK2, ha="center", va="top")
 
     # 표
     rows, quarters = table_rows(result)
     header = ["쿼터별 지표"] + ["%d쿼터 %s" % (q, QUARTER_NAMES.get(q, "")) for q in quarters]
-    row_h = 0.0108
+    row_h = 0.0102
     table_h = row_h * (len(rows) + 1)
-    table_top = 0.358
+    table_top = 0.394
     ax_table = fig.add_axes([left, table_top - table_h, width, table_h])
     col_x = [0.0] + [0.36 + 0.64 * (i + 1) / len(quarters) for i in range(len(quarters))]
     draw_table(ax_table, header, rows, col_x, ["left"] + ["right"] * len(quarters), size=7.5, rules=TABLE_RULES)
@@ -389,9 +389,12 @@ def participant_page(result, path):
     # 아래 설명
     y = table_top - table_h - 0.010
     line_h = 0.0106
-    paragraphs = [["* 50%와 다름(양측 이항 검정 p<.05). LZ의 *는 같은 길이 난수 수열 1,000개의 95% 범위 밖. N1·N3은 그 쿼터 기록만으로 "
-                   "새로 배운 예측기, P1~P3·K4·K5는 최근 " + str(PREDICTOR_WINDOW) + "판으로 예측한 기록. 구분: 읽는 골키퍼의 쿼터에서 골 성공률이 "
-                   "50%보다 뚜렷이(단측 p<.05) 높으면 파고듦, 낮으면 읽힘."],
+    paragraphs = [["* 그 값 하나만 볼 때 50%와 다름(양측 이항 검정 p<.05). LZ의 *는 같은 길이 난수 수열 1,000개의 95% 범위 밖. "
+                   "종합 판정: 세 주 지표 가운데 가장 강한 것을 난수 수열의 '가장 강한 것'과 견준 종합 p가 .05보다 작으면 읽힘. "
+                   "N1·N3은 그 쿼터 기록만으로 새로 배운 예측기, P1~P3·K4·K5는 최근 " + str(PREDICTOR_WINDOW) + "판으로 예측한 기록. "
+                   "구분: 읽는 골키퍼의 쿼터에서 골 성공률이 50%보다 뚜렷이(단측 p<.05) 높으면 파고듦, 낮으면 읽힘. "
+                   "수반성의 강도: 골키퍼가 기준에 드는 문맥으로 읽고 뛴 판의 비율과 그 판의 선방률(읽을 버릇이 없으면 50%). "
+                   "찍은 판은 기준에 드는 문맥이 없어 무작위로 뛴 판(결과가 선택과 무관)."],
                   [premise_text(result)]]
     if result.get("verdicts"):
         notes = [verdict_text(v, values=False) for v in result["verdicts"]]
@@ -406,6 +409,8 @@ def participant_page(result, path):
             if text:
                 lines.extend(wrap(text, 138))
         lines.append(None)                           # 문단 사이 간격
+    while lines and lines[-1] is None:               # 맨 끝의 간격은 필요 없다
+        lines.pop()
     budget = y - 0.012
     for line in lines:
         need = 0.003 if line is None else line_h

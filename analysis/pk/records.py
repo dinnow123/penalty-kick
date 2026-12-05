@@ -18,7 +18,7 @@ from .rng import fnv1a32
 TRIAL_COLUMNS = [
     "pid", "dev", "q", "t", "trial", "shot", "keeper", "goal",
     "p1", "p1_hit", "p1_lvl", "p2", "p2_hit", "p2_lvl", "p3", "p3_hit", "p3_lvl",
-    "gk_mode", "gk_plan", "decided_ms", "shown_ms", "touch_ms", "rt_ms", "away",
+    "gk_mode", "gk_plan", "gk_lvl", "decided_ms", "shown_ms", "touch_ms", "rt_ms", "away",
 ]
 SESSION_COLUMNS = [
     "pid", "dev", "version", "started_at", "ended_at", "completed", "reconsent",
@@ -108,7 +108,8 @@ def check_integrity(session):
     """기록이 엔진 규칙과 맞는지 다시 계산해 본다. 어긋난 판 번호를 항목별로 돌려준다."""
     expected = replay(session.seed, session.column("shot"), session.n_per_quarter,
                       start_quarter=session.trials[0]["q"] if session.trials else 1)
-    bad = {"keeper": [], "p1": [], "p2": [], "p3": [], "gk_mode": [], "goal": []}
+    bad = {"keeper": [], "p1": [], "p2": [], "p3": [], "gk_mode": [], "goal": [],
+           "p1_lvl": [], "p2_lvl": [], "p3_lvl": [], "gk_lvl": []}
     for got, exp in zip(session.trials, expected):
         for key in bad:
             if key in got and got[key] != exp[key]:
@@ -200,6 +201,10 @@ def read_trials_csv(path):
                 row[key] = _to_int(raw[key])
             for key in ("p1_lvl", "p2_lvl", "p3_lvl", "gk_mode", "gk_plan"):
                 row[key] = (raw.get(key) or "").strip()
+            if "gk_lvl" in raw:
+                row["gk_lvl"] = (raw.get("gk_lvl") or "").strip()
+            else:                                   # 이 열이 없는 기록: 그 판의 골키퍼였던 예측기의 단계로 채운다
+                row["gk_lvl"] = row.get(row["gk_mode"].lower() + "_lvl", "") if row["gk_mode"] in ("P1", "P2", "P3") else ""
             for key in _OPT_NUM_FIELDS:
                 row[key] = _to_int(raw.get(key))
             dev_flag[pid] = dev_flag.get(pid, False) or bool(_to_int(raw.get("dev"), 0))

@@ -3,8 +3,12 @@
 지표의 역할
     주 지표     N1·N3 적중률과 LZ 압축률. 쿼터 사이의 비교는 이것으로 한다.
                 N1·N3은 쿼터마다 빈 표에서 새로 배우는 예측기라서 그 쿼터의 수열만으로 값이 정해진다.
+                '읽힘' 판정은 세 지표를 따로 보지 않고 가장 강한 것을 난수 수열의 '가장 강한 것'과 견준다
+                (종합 p. 무작위로 차는 사람이 한 쿼터에서 읽힌다고 나올 확률이 5%를 넘지 않게 하려는 것).
     받은 강화   쿼터별 골 성공률(= 1 − 골키퍼 선방률). '실제로 받은 강화의 양'으로 따로 보고한다.
                 읽는 골키퍼의 쿼터에서 골 성공률이 50%를 뚜렷이 넘으면 '골키퍼를 파고든 경우'로 표시한다.
+    수반성의 강도  읽는 골키퍼의 쿼터에서 골키퍼가 실제로 '읽고 뛴' 판의 비율과 그 판에서의 선방률.
+                기준에 드는 문맥이 없어 무작위로 뛴 판('찍은 판')에서는 결과가 선택과 무관하다.
     보조        게임에서 기록한 P1·P2·P3(골키퍼가 실제로 읽은 정도), 더 긴 K4·K5, N2, 버릇 지표.
 
 계산하는 것
@@ -18,11 +22,12 @@
 import random
 import statistics as st
 
-from .engine import BLOCK_SIZE, KEEPER_BY_QUARTER, PREDICTOR_WINDOW
-from .metrics import (alternation_rate, binom_test, left_rate, lz_normalized, lz_reference, online_hits, rate,
-                      run_histogram, run_lengths, shuffle_test, sign_flip_test, two_proportions,
-                      wilson_ci, win_stay_lose_shift)
-from .records import check_integrity
+from .engine import BLOCK_SIZE, KEEPER_BY_QUARTER, PREDICTOR_WINDOW, TRIALS_PER_QUARTER
+from .kickers import make_kicker
+from .metrics import (FAMILY, alternation_rate, binom_test, family_reference, family_test, left_rate, lz_normalized,
+                      lz_reference, minp_test, online_hits, rate, run_histogram, run_lengths, shuffle_test,
+                      sign_flip_test, two_proportions, wilson_ci, win_stay_lose_shift)
+from .records import check_integrity, random_pid, simulate_session
 from .rng import STREAM_EXTRA, sub_seed
 
 LOGGED = ("P1", "P2", "P3")                       # 게임에서 기록한 예측기(골키퍼와 같은 방식: 최근 150판)
@@ -39,6 +44,10 @@ QUARTER_NAMES = {1: "기저선", 2: "수반 강화", 3: "조형", 4: "비수반 
 QUARTER_KEEPER = {1: "선택과 무관(선방 50%)", 2: "P1로 읽고 뜀", 3: "P3로 읽고 뜀", 4: "선택과 무관(3쿼터 선방률)"}
 # 읽는 골키퍼의 쿼터에서 골 성공률로 나눈 강화 상태
 EXPLOITED, READ, NEAR_CHANCE, NONCONTINGENT = "파고듦", "읽힘", "50% 근처", "선택과 무관"
+GUESS_LEVEL = "rand"                              # 골키퍼가 무작위로 뛴 판의 단계 이름
+LEVEL_ORDER = ("k5", "k4", "k3o", "k3", "k2o", "k2", "k1o", "k1", "k0o", "k0", GUESS_LEVEL)
+LEVEL_TEXT = {"k3o": "직전 3번+결과", "k2o": "직전 2번+결과", "k1o": "직전 1번+결과", "k0o": "직전 결과만",
+              "k3": "직전 3번", "k2": "직전 2번", "k1": "직전 1번", "k0": "전체 좌우 횟수", GUESS_LEVEL: "찍음"}
 
 
 def _median(values):
@@ -70,8 +79,83 @@ def reinforcement(goals, modes, q):
     return {"contingent": contingent, "p_gt": p_gt, "p_lt": p_lt, "status": status, "ci": wilson_ci(k, n)}
 
 
-def analyze_session(session, n_shuffle=1000, n_lz_ref=1000):
-    """한 세션의 모든 지표. 판 기록이 없는 세션(재동의 안 함 등)은 None."""
+def contingency(rows):
+    """수반성의 강도: 읽는 골키퍼의 쿼터에서 골키퍼가 실제로 읽고 뛴 판이 얼마나 되고, 그 판에서 얼마나 막았는가.
+
+    rows는 한 쿼터의 판 기록. 판마다 골키퍼가 쓴 문맥 단계(gk_lvl)가 기록되어 있다.
+        읽고 뛴 판   기준에 드는 문맥(어느 길이든)의 횟수로 방향을 정한 판. 이 판의 결과는 '지난 선택에서 읽힌 대로
+                     찼는가'에 달려 있다(읽힌 대로 차면 선방, 벗어나면 골).
+        찍은 판      기준에 드는 문맥이 하나도 없어 무작위로 뛴 판("rand"). 결과가 선택과 무관하게 반반이다.
+    선택과 무관한 쿼터(1·4쿼터)에는 해당하지 않는다(applies=False).
+    """
+    used = [r for r in rows if (r.get("gk_mode") or "sched") != "sched" and r.get("gk_lvl")]
+    if not used:
+        return {"applies": False}
+    read = [r for r in used if r["gk_lvl"] != GUESS_LEVEL]
+    guess = [r for r in used if r["gk_lvl"] == GUESS_LEVEL]
+    saves_read = sum(1 - r["goal"] for r in read)
+    saves_guess = sum(1 - r["goal"] for r in guess)
+    counts = {}
+    for r in used:
+        c = counts.setdefault(r["gk_lvl"], [0, 0])
+        c[0] += 1
+        c[1] += 1 - r["goal"]
+    levels = [(lvl, counts[lvl][0], counts[lvl][1]) for lvl in LEVEL_ORDER if lvl in counts]
+    levels += [(lvl, c[0], c[1]) for lvl, c in sorted(counts.items()) if lvl not in LEVEL_ORDER]
+    return {
+        "applies": True, "n": len(used),
+        "n_read": len(read), "read_rate": len(read) / len(used),
+        # 아래 비율과 p값은 해당하는 판이 하나도 없으면 None
+        "saves_read": saves_read, "save_rate_read": saves_read / len(read) if read else None,
+        "ci_read": wilson_ci(saves_read, len(read)) if read else None,
+        "p_read": binom_test(saves_read, len(read), alternative="greater") if read else None,     # 50%보다 높은가(단측)
+        "p_two": binom_test(saves_read, len(read), alternative="two-sided") if read else None,    # 50%와 다른가(양측)
+        "n_guess": len(guess), "saves_guess": saves_guess,
+        "save_rate_guess": saves_guess / len(guess) if guess else None,
+        "levels": levels,                      # [(단계 이름, 판수, 그 가운데 선방)]
+    }
+
+
+_CONTINGENCY_BASELINE = {}
+
+
+def contingency_baseline(n_per_quarter=TRIALS_PER_QUARTER, n_sessions=200, seed=20261205):
+    """버릇 없이(반반으로 무작위) 차는 가짜 키커가 얻는 '수반성의 강도'. 실제 참여자의 값을 읽을 때 기준으로 쓴다.
+
+    골키퍼가 문맥을 쓰는 기준은 느슨해서(표준편차 한 개) 버릇이 전혀 없어도 기준을 우연히 넘는 문맥이 자주 생긴다.
+    그래서 '읽고 뛴 판의 비율'은 버릇이 없어도 0이 아니다(대신 그 판의 선방률이 50%다).
+    쿼터마다 {"share_mean", "share_lo", "share_hi"(읽고 뛴 판의 비율: 평균과 가운데 95%), "save_read", "save_guess"}.
+    """
+    key = (n_per_quarter, n_sessions, seed)
+    if key not in _CONTINGENCY_BASELINE:
+        rnd = random.Random(seed + 31)
+        acc = {}
+        for i in range(n_sessions):
+            s = simulate_session(make_kicker("random", seed=seed + i), random_pid(rnd), n_per_quarter=n_per_quarter)
+            for q in s.quarters:
+                c = contingency(s.quarter(q))
+                if c["applies"]:
+                    a = acc.setdefault(q, {"share": [], "n_read": 0, "saves_read": 0, "n_guess": 0, "saves_guess": 0})
+                    a["share"].append(c["read_rate"])
+                    for name in ("n_read", "saves_read", "n_guess", "saves_guess"):
+                        a[name] += c[name]
+        out = {"n_sessions": n_sessions, "quarters": {}}
+        for q, a in acc.items():
+            share = sorted(a["share"])
+            out["quarters"][q] = {
+                "share_mean": sum(share) / len(share), "share_lo": share[int(0.025 * len(share))],
+                "share_hi": share[max(0, int(0.975 * len(share)) - 1)],
+                "save_read": a["saves_read"] / a["n_read"] if a["n_read"] else float("nan"),
+                "save_guess": a["saves_guess"] / a["n_guess"] if a["n_guess"] else float("nan")}
+        _CONTINGENCY_BASELINE[key] = out
+    return _CONTINGENCY_BASELINE[key]
+
+
+def analyze_session(session, n_shuffle=1000, n_lz_ref=1000, n_read_ref=None):
+    """한 세션의 모든 지표. 판 기록이 없는 세션(재동의 안 함 등)은 None.
+
+    n_read_ref는 '읽힘' 판정의 기준 분포 크기. 주지 않으면 저장해 둔 큰 기준 분포를 쓴다(metrics.family_null).
+    """
     if not session.trials:
         return None
     n = session.n_per_quarter
@@ -85,7 +169,7 @@ def analyze_session(session, n_shuffle=1000, n_lz_ref=1000):
     result = {"pid": session.pid, "title": session.title(), "source": session.source,
               "label": session.label, "n_per_quarter": n, "complete": session.complete,
               "dev": session.dev, "meta": dict(session.meta), "integrity": check_integrity(session),
-              "quarters": {}, "blocks": [], "comparisons": [], "q1_shuffle": None}
+              "quarters": {}, "blocks": [], "comparisons": [], "q1_shuffle": None, "n_read_ref": n_read_ref}
 
     index = {}
     for i, r in enumerate(session.trials):
@@ -98,6 +182,7 @@ def analyze_session(session, n_shuffle=1000, n_lz_ref=1000):
                  "reinforce": reinforcement(qg, [session.trials[i].get("gk_mode") for i in idx], q),
                  "hit": {}, "ci": {}, "p_gt": {}, "p_two": {}}
         entry["exploited"] = entry["reinforce"]["status"] == EXPLOITED
+        entry["contingency"] = contingency([session.trials[i] for i in idx])
         qhits = {name: [hits[name][i] for i in idx] for name in hits}
         for j, (name, k, wo) in enumerate(RESET):
             qhits[name] = online_hits(qs, qg, k, wo, sub_seed(session.seed, STREAM_EXTRA + 20 + j) + q)
@@ -117,13 +202,15 @@ def analyze_session(session, n_shuffle=1000, n_lz_ref=1000):
             "rt_median": _median([session.trials[i].get("rt_ms") for i in idx]),
             "away": sum(1 for i in idx if session.trials[i].get("away")),
         })
+        entry["read_test"] = family_test(entry["hit"]["N1"][0], entry["hit"]["N3"][0], entry["lz"]["c"], len(idx),
+                                         n_read_ref)
         entry["readable"] = readable(entry)
         result["quarters"][q] = entry
 
         if q == 1 and n_shuffle:
             observed = {name: rate(qhits[name]) for name in PREMISE}
             result["q1_shuffle"] = shuffle_test(qs, qg, PREMISE_SPECS, observed, n_shuffle,
-                                                seed=sub_seed(session.seed, STREAM_EXTRA + 40))
+                                                seed=sub_seed(session.seed, STREAM_EXTRA + 40), family=FAMILY)
 
         for b0 in range(0, len(idx), BLOCK_SIZE):
             part = idx[b0:b0 + BLOCK_SIZE]
@@ -156,13 +243,14 @@ def hit_rate(result, q, name):
 def readable(entry):
     """그 쿼터의 수열이 주 지표로 '읽히는가'. 읽히는 근거가 된 지표 이름들을 돌려준다(없으면 빈 목록).
 
-    N1이나 N3의 적중률이 50%보다 뚜렷이 높거나(단측 p<.05), LZ 압축률이 같은 길이 난수 수열의 95% 범위보다
-    낮으면 읽힌다고 본다.
+    세 주 지표(N1, N3, LZ)를 따로따로 판정하면 무작위로 차도 9%쯤이 읽힌다고 나온다. 그래서 세 지표 가운데
+    가장 강한 것을 난수 수열의 '가장 강한 것'과 견준 종합 p(entry["read_test"]["p"])가 5%보다 작을 때만
+    읽힌다고 본다. 읽힌다고 본 쿼터에서는 근거로 '지표 하나만 봐도 뚜렷한(단측 p<.05)' 지표들을 적는다.
     """
-    reasons = [name for name in MAIN if entry["p_gt"][name] < ALPHA]
-    if entry["lz"]["norm"] < entry["lz"]["ref_lo"]:
-        reasons.append("LZ")
-    return reasons
+    test = entry["read_test"]
+    if not test["p"] < ALPHA:
+        return []
+    return [name for name in FAMILY if test["each"][name] < ALPHA]
 
 
 def comparison(result, name, a, b):
@@ -225,7 +313,7 @@ def interpret(result):
         add(1, "주 지표로는 읽히는 버릇이 뚜렷하지 않음(전제가 약함)")
     else:
         verdict = "읽히는 버릇이 있음(%s)" % "·".join(base)
-        if shuffle and "LZ" not in base and not any(shuffle[n]["p"] < ALPHA for n in base):
+        if shuffle and shuffle.get("family") and not shuffle["family"]["p"] < ALPHA:
             verdict += ". 다만 순서를 섞어도 비슷하게 읽히므로 순서의 버릇이라기보다 한쪽 쏠림일 수 있음"
         add(1, verdict)
 
@@ -301,6 +389,47 @@ def pooled_premise(results):
                                 "p": (1 + sum(1 for v in null if v >= observed - 1e-12)) / (m + 1)}
         out["tests"][name] = entry
     out["lz"] = pooled_lz(rows)
+    out["family"] = pooled_family(rows)
+    return out
+
+
+def pooled_family(rows, n_draw=5000, seed=20261205, n_ref=2000):
+    """1쿼터의 세 주 지표를 전체 참여자로 합친 뒤(적중 수는 더하고 LZ 조각 수도 더함) 가장 강한 것을 견준 종합 p.
+
+    random   난수 기준: 난수 수열 n_ref개의 지표 가운데 참여자 수만큼 뽑아 똑같이 합치기를 n_draw번 되풀이한 분포와
+             견준다. (쏠림도 버릇으로 친다)
+    shuffle  순서 섞기 기준: 사람마다 자기 수열을 섞은 결과를 같은 회차끼리 합친 분포와 견준다.
+             (쏠림은 남기고 순서의 버릇만 본다)
+    계산할 수 없으면 None(판수가 다른 기록이 섞였거나 순서 섞기를 하지 않은 경우).
+    """
+    rows = [r for r in rows if 1 in r["quarters"]]
+    out = {"random": None, "shuffle": None}
+    if not rows:
+        return out
+    q1 = [r["quarters"][1] for r in rows]
+    lengths = {e["n"] for e in q1}
+    if len(lengths) == 1:
+        triples = family_reference(lengths.pop(), n_ref)
+        rnd = random.Random(seed + 7)
+        null = {name: [] for name in FAMILY}
+        for _ in range(n_draw):
+            picks = [rnd.choice(triples) for _ in rows]
+            for j, name in enumerate(FAMILY):
+                null[name].append(sum(t[j] for t in picks))
+        observed = {"N1": sum(e["hit"]["N1"][0] for e in q1), "N3": sum(e["hit"]["N3"][0] for e in q1),
+                    "LZ": sum(e["lz"]["c"] for e in q1)}
+        out["random"] = minp_test(observed, null, lower=("LZ",))
+    shuffled = [r.get("q1_shuffle") for r in rows]
+    if all(s and "family" in s for s in shuffled):
+        size = min(len(s["LZ"]["null"]) for s in shuffled)
+        weight = sum(s["N1"]["n"] for s in shuffled)
+        null, observed = {}, {}
+        for name in ("N1", "N3"):
+            null[name] = [sum(s[name]["null"][i] * s[name]["n"] for s in shuffled) / weight for i in range(size)]
+            observed[name] = sum(s[name]["observed"] * s[name]["n"] for s in shuffled) / weight
+        null["LZ"] = [sum(s["LZ"]["null"][i] for s in shuffled) for i in range(size)]
+        observed["LZ"] = sum(s["LZ"]["observed"] for s in shuffled)
+        out["shuffle"] = minp_test(observed, null, lower=("LZ",))
     return out
 
 

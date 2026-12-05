@@ -34,18 +34,19 @@ from pk.kickers import (AlternatingKicker, LearningKicker, ModeFlipKicker,  # no
 from pk.metrics import critical_count, online_hits                          # noqa: E402
 from pk.records import random_pid, simulate_session                         # noqa: E402
 
-# 골키퍼 규칙 후보: (표에 쓰는 이름, 설명, 예측기 옵션)
+# 골키퍼 규칙 후보: (표에 쓰는 이름, 설명, 예측기 옵션). 옵션은 전부 명시한다(엔진의 기본값은 "비례").
 RULES = [
-    ("지금", "조금이라도 많으면 그쪽으로(차이 1 이상)", {}),
-    ("차이 2", "두 횟수의 차이가 2 이상일 때만 그 문맥을 씀", {"min_margin": 2}),
-    ("차이 3", "차이가 3 이상일 때만", {"min_margin": 3}),
+    ("다수결", "조금이라도 많으면 그쪽으로(차이 1 이상). 2026-12-05까지 쓰던 규칙", {"min_chi": 0}),
+    ("차이 2", "두 횟수의 차이가 2 이상일 때만 그 문맥을 씀", {"min_chi": 0, "min_margin": 2}),
+    ("차이 3", "차이가 3 이상일 때만", {"min_chi": 0, "min_margin": 3}),
     ("비례(느슨)", "차이² × 2 ≥ 횟수일 때만", {"min_chi": 0.5}),
-    ("비례", "차이² ≥ 횟수일 때만(차이가 √횟수 이상)", {"min_chi": 1}),
+    ("비례", "차이² ≥ 횟수일 때만(차이가 √횟수 이상). **지금 골키퍼의 규칙**(2026-12-05 사용자 승인)", {"min_chi": 1}),
     ("비례(엄격)", "차이² ≥ 횟수 × 2일 때만", {"min_chi": 2}),
     ("검정 수준", "차이² ≥ 횟수 × 3.84일 때만(양측 5% 유의 수준에 해당. 선행 연구의 컴퓨터 상대가 쓴 수준)", {"min_chi": 3.84}),
 ]
 RULE_NAMES = [name for name, _, _ in RULES]
-CURRENT, PROPORTIONAL, TEST_LEVEL = "지금", "비례", "검정 수준"
+MAJORITY, PROPORTIONAL, TEST_LEVEL = "다수결", "비례", "검정 수준"
+MAJORITY_OPTS = RULES[0][2]
 
 # 허점을 보는 전략: (이름, 종류, 옵션)
 EXPLOITS = [
@@ -157,7 +158,7 @@ def run_all(jobs, workers):
 
 
 def sensitivity(n_sessions):
-    """측정용 예측기(쿼터마다 새로 배우는 N1, N3)가 150판에서 버릇을 잡아내는 정도: 지금 규칙 대 비례 기준."""
+    """측정용 예측기(쿼터마다 새로 배우는 N1, N3)가 150판에서 버릇을 잡아내는 정도: 다수결(분석용 예측기가 쓰는 규칙) 대 비례 기준."""
     crit = critical_count(150)
     rows = []
     for name, kind, opts, _ in HABITS[:8] + [("왼왼오오", "pattern", {"pattern": "LLRR"}, False)] + HABITS[8:]:
@@ -198,16 +199,16 @@ def main(argv=None):
 
     jobs = []
     for si, (name, kind, opts) in enumerate(EXPLOITS):
-        jobs.append((("x", name, CURRENT, None), kind, opts, {}, None, args.sessions, 5000 + si))
+        jobs.append((("x", name, MAJORITY, None), kind, opts, MAJORITY_OPTS, None, args.sessions, 5000 + si))
         for rule in RULE_NAMES:
             jobs.append((("x", name, rule, w), kind, opts, rule_opts[rule], w, args.sessions, 5000 + si))
     for si, (name, kind, opts, _) in enumerate(HABITS):
-        jobs.append((("h", name, CURRENT, None), kind, opts, {}, None, 2 * args.sessions, 7000 + si))
+        jobs.append((("h", name, MAJORITY, None), kind, opts, MAJORITY_OPTS, None, 2 * args.sessions, 7000 + si))
         for rule in RULE_NAMES:
             jobs.append((("h", name, rule, w), kind, opts, rule_opts[rule], w, 2 * args.sessions, 7000 + si))
     patterns = [p for n in range(1, args.max_period + 1) for p in necklaces(n)]
     for pi, pat in enumerate(patterns):
-        jobs.append((("p", pat, CURRENT, None), "pattern", {"pattern": pat}, {}, None, args.pattern_sessions, 9000 + pi))
+        jobs.append((("p", pat, MAJORITY, None), "pattern", {"pattern": pat}, MAJORITY_OPTS, None, args.pattern_sessions, 9000 + pi))
         for rule in RULE_NAMES:
             jobs.append((("p", pat, rule, w), "pattern", {"pattern": pat}, rule_opts[rule], w,
                          args.pattern_sessions, 9000 + pi))
@@ -223,6 +224,8 @@ def main(argv=None):
              "전략마다 %d세션(읽는 힘 표는 %d세션, 박자 패턴 전수 조사는 패턴마다 %d세션)의 평균이다. 가짜 키커는 첫 판부터 "
              "같은 방식으로 찬다. **2쿼터 골 성공률 = P1 골키퍼 상대 성적, 3쿼터 = P3 골키퍼 상대 성적**이다.\n"
              % (args.sessions, 2 * args.sessions, args.pattern_sessions))
+    L.append("- 이 점검 결과를 보고 2026-12-05에 골키퍼(P1·P2·P3)의 규칙을 '다수결'에서 '비례'로 바꿨다. 분석용 예측기(N1~N3, K4·K5)는 "
+             "다수결 그대로다(표 7).")
     L.append("- 무작위로 차면 골 성공률은 50%다. 어떤 전략의 골 성공률이 50%를 넘으면, 그 규칙은 무작위보다 그 전략을 더 강화한다.")
     L.append("- 한 사람의 한 쿼터(150판)에서는 %d골(%s) 이상이어야 50%%보다 뚜렷이 높다고 볼 수 있다(단측 5%%).\n"
              % (crit, pct(crit / 150)))
@@ -235,11 +238,11 @@ def main(argv=None):
     L.append("'비례' 기준의 예: 9번 본 문맥이면 6:3부터, 75번 본 문맥이면 42:33부터, 150번이면 82:68부터 쓴다. "
              "'검정 수준'은 9번이면 8:1부터, 75번이면 46:29부터, 150번이면 87:63부터 쓴다.\n")
 
-    L.append("## 표 1. 지금 규칙에서 단순한 전략의 골 성공률: 첫 판부터 누적 대 최근 %d판\n" % w)
+    L.append("## 표 1. 예전 규칙(다수결)에서 단순한 전략의 골 성공률: 첫 판부터 누적 대 최근 %d판\n" % w)
     L.append("| 전략 | P1 골키퍼(2쿼터) 누적 | P1 최근 %d판 | P3 골키퍼(3쿼터) 누적 | P3 최근 %d판 |" % (w, w))
     L.append("|---|---|---|---|---|")
     for name, _, _ in EXPLOITS:
-        a, b = res[("x", name, CURRENT, None)], res[("x", name, CURRENT, w)]
+        a, b = res[("x", name, MAJORITY, None)], res[("x", name, MAJORITY, w)]
         L.append("| %s | %s | %s | %s | %s |" % (name, pct(a[2]), pct(b[2]), pct(a[3]), pct(b[3])))
     L.append("")
 
@@ -247,7 +250,7 @@ def main(argv=None):
     L.append("시작 위치만 다르거나 좌우만 바뀐 패턴은 하나로 쳤다. 골 성공률이 55%를 넘는 패턴의 수와, 가장 높은 패턴.\n")
     L.append("| 골키퍼 규칙 | 세는 범위 | P1 상대 55% 초과 | P1 상대 최고 | P3 상대 55% 초과 | P3 상대 최고 |")
     L.append("|---|---|---|---|---|---|")
-    conditions = [(CURRENT, None)] + [(rule, w) for rule in RULE_NAMES]
+    conditions = [(MAJORITY, None)] + [(rule, w) for rule in RULE_NAMES]
     for rule, window in conditions:
         cells = []
         for q in (2, 3):
@@ -279,20 +282,20 @@ def main(argv=None):
         readable = [name for name, _, _, p1 in HABITS if name != "무작위" and (p1 or q == 3)]
         means = [st.mean(1 - res[("h", name, rule, w)][q] for name in readable) for rule in RULE_NAMES]
         L.append("| **읽을 수 있는 버릇 %d가지 평균** | %s |" % (len(readable), " | ".join("**%s**" % pct(m) for m in means)))
-        L.append("| 지금 규칙과의 차이 | %s |" % " | ".join("%+.1f%%p" % (100 * (m - means[0])) for m in means))
+        L.append("| 다수결과의 차이 | %s |" % " | ".join("%+.1f%%p" % (100 * (m - means[0])) for m in means))
         L.append("")
 
     L.append("## 표 7. 측정용 예측기의 민감도: 쿼터마다 새로 배우는 N1, N3이 150판에서 버릇을 잡아내는 정도\n")
     L.append("골키퍼가 선택과 무관한 쿼터 하나(150판)를 %d번씩 만들어 돌렸다. 칸의 값은 '평균 적중률 (50%%보다 높다고 판정되는 비율)'.\n"
              % (2 * args.sessions))
-    L.append("| 버릇 | N1 지금 규칙 | N1 비례 기준 | N3 지금 규칙 | N3 비례 기준 |")
+    L.append("| 버릇 | N1 다수결(분석에 쓰는 규칙) | N1 비례 기준 | N3 다수결(분석에 쓰는 규칙) | N3 비례 기준 |")
     L.append("|---|---|---|---|---|")
     for name, cells in sens:
         L.append("| %s | %s |" % (name, " | ".join("%s (%.0f%%)" % (pct(m), 100 * p) for m, p in cells)))
     L.append("")
 
     L.append("## 부록. 박자 패턴별 골 성공률(P1 상대 / P3 상대)\n")
-    shown = [(CURRENT, None), (CURRENT, w), ("차이 2", w), ("차이 3", w), (PROPORTIONAL, w), (TEST_LEVEL, w)]
+    shown = [(MAJORITY, None), (MAJORITY, w), ("차이 2", w), ("차이 3", w), (PROPORTIONAL, w), (TEST_LEVEL, w)]
     L.append("| 패턴 | " + " | ".join("%s·%s" % (r, "누적" if x is None else "최근 %d" % x) for r, x in shown) + " |")
     L.append("|---|" + "---|" * len(shown))
     for pat in patterns:

@@ -1,7 +1,8 @@
 """표와 글로 된 출력: 전체 요약 표, 쿼터별 기록 표(학습 일지용), 블록 표, 쿼터 비교 표, 전제 확인 표, report.md.
 
-지표의 역할은 analysis.py의 설명과 같다: 주 지표(N1·N3 적중률, LZ 압축률), 받은 강화(골 성공률),
-골키퍼 쪽 기록(P1·P2·P3), 보조(N2, K4, K5, 버릇 지표).
+지표의 역할은 analysis.py의 설명과 같다: 주 지표(N1·N3 적중률, LZ 압축률과 셋을 함께 본 '읽힘' 판정),
+받은 강화(골 성공률), 수반성의 강도(골키퍼가 읽고 뛴 판의 비율과 그 판의 선방률), 골키퍼 쪽 기록(P1·P2·P3),
+보조(N2, K4, K5, 버릇 지표).
 그림(figures.py)과 달리 추가 패키지 없이 돌아간다.
 """
 
@@ -10,10 +11,10 @@ import datetime
 import os
 import unicodedata
 
-from .analysis import (ALPHA, COMPARE_PAIRS, HIT_NAMES, LOGGED, MAIN, PREMISE, QUARTER_KEEPER, QUARTER_NAMES,
-                       hit_rate, lz_change)
+from .analysis import (ALPHA, COMPARE_PAIRS, HIT_NAMES, LEVEL_TEXT, LOGGED, MAIN, PREMISE, QUARTER_KEEPER,
+                       QUARTER_NAMES, contingency_baseline, hit_rate, lz_change)
 from .engine import PREDICTOR_WINDOW
-from .metrics import critical_count, detectable_difference
+from .metrics import critical_count, detectable_difference, family_thresholds
 
 SOURCE_NAMES = {"csv": "시트 기록", "code": "결과 코드에서 복원", "sim": "가짜 키커"}
 ALL_HITS = HIT_NAMES                                   # N1, N2, N3, P1, P2, P3, K4, K5
@@ -22,7 +23,8 @@ ROLE = {"N1": "주 지표", "N3": "주 지표", "LZ": "주 지표", "P1": "골�
         "P3": "골키퍼 쪽 기록", "N2": "보조", "K4": "보조", "K5": "보조"}
 COMPARE_EXTRA = ("P1", "P3", "K5")                     # 쿼터 비교 표에 보조로 보여 주는 것
 PREDICTOR_DESC = {"N1": "직전 1번", "N2": "직전 2번", "N3": "직전 3번+결과", "K4": "직전 4번", "K5": "직전 5번"}
-TABLE_RULES = (3, 5, 7, 12)                            # 참여자별 표에서 위에 가는 선을 넣는 행(묶음의 경계)
+TABLE_RULES = (4, 6, 9, 11, 16)                        # 참여자별 표에서 위에 가는 선을 넣는 행(묶음의 경계)
+FAMILY_LABEL = "종합(N1·N3·LZ)"                         # 세 주 지표를 함께 본 판정
 
 
 # ---------- 글자 다루기 ----------
@@ -113,8 +115,45 @@ def status_cell(entry):
     return "%s · %s" % (pct(entry["save_rate"]), entry["reinforce"]["status"])
 
 
+def read_cell(entry, reasons=False):
+    """세 주 지표를 함께 본 '읽힘' 판정과 종합 p. reasons=True면 근거가 된 지표 이름도 적는다."""
+    p = pvalue(entry["read_test"]["p"])
+    if not entry["readable"]:
+        return "읽히지 않음 (%s)" % p
+    return "읽힘%s (%s)" % (": " + "·".join(entry["readable"]) if reasons else "", p)
+
+
+def contingency_cells(entry):
+    """수반성의 강도 세 칸: 읽고 뛴 판(비율), 읽고 뛴 판의 선방률, 찍은 판의 선방률. 선택과 무관한 쿼터는 줄표.
+
+    읽고 뛴 판의 선방률이 50%와 다르면(양측 이항 검정 p<.05) 별표.
+    """
+    c = entry["contingency"]
+    if not c["applies"]:
+        return ("–", "–", "–")
+    read = "%d / %d (%s)" % (c["n_read"], c["n"], pct(c["read_rate"]))
+    saved = "–" if not c["n_read"] else "%s%s (%d/%d)" % (pct(c["save_rate_read"]), "*" if c["p_two"] < ALPHA else "",
+                                                          c["saves_read"], c["n_read"])
+    guess = "–" if not c["n_guess"] else "%s (%d/%d)" % (pct(c["save_rate_guess"]), c["saves_guess"], c["n_guess"])
+    return read, saved, guess
+
+
+def levels_text(result):
+    """읽는 골키퍼의 쿼터마다 골키퍼가 어느 문맥으로 뛰었는지(판수와 그 가운데 선방). 없으면 빈 글."""
+    parts = []
+    for q, e in sorted(result["quarters"].items()):
+        c = e["contingency"]
+        if c["applies"]:
+            parts.append("%d쿼터 — %s" % (q, ", ".join("%s %d판(선방 %d)" % (LEVEL_TEXT.get(lvl, lvl), m, s)
+                                                      for lvl, m, s in c["levels"])))
+    return " / ".join(parts)
+
+
 def table_rows(result):
-    """쿼터별 지표 표의 행. (행 목록, 쿼터 목록). 묶음: 주 지표 3행, 받은 강화 2행, 다른 예측기 2행, 버릇 지표."""
+    """쿼터별 지표 표의 행. (행 목록, 쿼터 목록).
+
+    묶음: 주 지표 3행과 종합 판정, 받은 강화 2행, 수반성의 강도 3행, 다른 예측기 2행, 버릇 지표.
+    """
     qd = result["quarters"]
     quarters = sorted(qd)
 
@@ -125,8 +164,12 @@ def table_rows(result):
         row("N1 적중률 (직전 1번)", lambda e: mark(e, "N1")),
         row("N3 적중률 (직전 3번+결과)", lambda e: mark(e, "N3")),
         row("LZ 압축률 (무작위=1)", lz_mark),
+        row("세 지표 종합 판정 (종합 p)", read_cell),
         row("받은 강화: 골 수 (골 성공률)", goal_cell),
         row("골키퍼 선방률 · 구분", status_cell),
+        row("수반성의 강도: 읽고 뛴 판 (비율)", lambda e: contingency_cells(e)[0]),
+        row("읽고 뛴 판의 선방률", lambda e: contingency_cells(e)[1]),
+        row("찍은 판의 선방률", lambda e: contingency_cells(e)[2]),
         row("골키퍼 쪽 기록 P1 · P2 · P3", lambda e: " · ".join(mark(e, n) for n in LOGGED)),
         row("보조 N2 · K4 · K5", lambda e: " · ".join(mark(e, n) for n in ("N2", "K4", "K5"))),
         row("왼쪽으로 찬 비율", lambda e: pct(e["left"])),
@@ -162,6 +205,10 @@ def premise_text(result):
         parts.append("%s %s (이항 %s%s)" % (name, pct(k / n), pvalue(q1["p_gt"][name]), s))
     lz = q1["lz"]
     parts.append("LZ %.2f (난수 수열의 95%% 범위 %.2f~%.2f, %s)" % (lz["norm"], lz["ref_lo"], lz["ref_hi"], lz_where(q1)))
+    family = "세 지표 종합 %s" % pvalue(q1["read_test"]["p"])
+    if sh and sh.get("family"):
+        family += " (순서 섞기 기준 %s)" % pvalue(sh["family"]["p"])
+    parts.append(family)
     return "1쿼터 전제 확인(읽히는 버릇이 있었나): " + ",  ".join(parts)
 
 
@@ -217,8 +264,11 @@ def summary_table(results):
     for name in MAIN:
         header += ["%s 적중률(%%) %d쿼터" % (name, q) for q in quarters]
     header += ["LZ 압축률(무작위=1) %d쿼터" % q for q in quarters]
+    header += ["읽힘 종합 p %d쿼터" % q for q in quarters]
     header += ["골 성공률(%%) %d쿼터" % q for q in quarters]
     header += ["강화 구분 2쿼터", "강화 구분 3쿼터", "골키퍼를 파고든 쿼터"]
+    for q in (2, 3):
+        header += ["읽고 뛴 판 비율(%%) %d쿼터" % q, "읽고 뛴 판의 선방률(%%) %d쿼터" % q]
     for name in OTHER_HITS:
         header += ["%s 적중률(%%) %d쿼터" % (name, q) for q in quarters]
     header += ["왼쪽 비율(%%) %d쿼터" % q for q in quarters]
@@ -227,8 +277,8 @@ def summary_table(results):
     header += ["선방 뒤 반대쪽(%%) %d쿼터" % q for q in quarters]
     for name in PREMISE:
         header += ["1쿼터 %s 이항 p" % name, "1쿼터 %s 순서 섞기 p" % name]
-    header += ["1쿼터 LZ와 난수 범위", "어떻게 찼나", "골키퍼가 달라졌다고 느꼈나", "언제 어떻게", "읽는다고 느낀 정도(1~7)",
-               "자동 판정(참고용)", "기록 검증"]
+    header += ["1쿼터 LZ와 난수 범위", "1쿼터 종합 p(순서 섞기 기준)", "어떻게 찼나", "골키퍼가 달라졌다고 느꼈나", "언제 어떻게",
+               "읽는다고 느낀 정도(1~7)", "자동 판정(참고용)", "기록 검증"]
     rows = []
     for r in results:
         qd = r["quarters"]
@@ -241,9 +291,13 @@ def summary_table(results):
         for name in MAIN:
             row += per_q(lambda e, name=name: num(e["hit"][name][0] / e["hit"][name][1]))
         row += per_q(lambda e: round(e["lz"]["norm"], 3))
+        row += per_q(lambda e: round(e["read_test"]["p"], 4))
         row += per_q(lambda e: num(e["goal_rate"]))
         row += [qd[q]["reinforce"]["status"] if q in qd else "" for q in (2, 3)]
         row.append(" ".join("%d쿼터" % q for q, e in sorted(qd.items()) if e["exploited"]))
+        for q in (2, 3):
+            c = qd[q]["contingency"] if q in qd else {"applies": False}
+            row += [num(c["read_rate"]), num(c["save_rate_read"])] if c["applies"] else ["", ""]
         for name in OTHER_HITS:
             row += per_q(lambda e, name=name: num(e["hit"][name][0] / e["hit"][name][1]))
         row += per_q(lambda e: num(e["left"]))
@@ -254,7 +308,9 @@ def summary_table(results):
             row += [round(qd[1]["p_gt"][name], 4) if 1 in qd else "",
                     round(r["q1_shuffle"][name]["p"], 4) if r["q1_shuffle"] else ""]
         meta = r["meta"]
-        row += [lz_where(qd[1]) if 1 in qd else "", meta.get("q_how", ""), meta.get("q_changed", ""),
+        sh_family = (r["q1_shuffle"] or {}).get("family")
+        row += [lz_where(qd[1]) if 1 in qd else "", round(sh_family["p"], 4) if sh_family else "",
+                meta.get("q_how", ""), meta.get("q_changed", ""),
                 meta.get("q_changed_detail", ""), meta.get("q_read", ""), r.get("note", ""), integrity_text(r)]
         rows.append(row)
     return header, rows
@@ -266,6 +322,10 @@ def quarter_table(results):
               "골 성공률이 50%보다 높은가(단측 p)"]
     header += ["%s 적중률(%%)" % name for name in ALL_HITS]
     header += ["LZ 조각 수", "LZ 압축률(무작위=1)", "난수 범위 하한", "난수 범위 상한", "주 지표로 읽히는가",
+               "읽힘 종합 p", "가장 강한 지표", "N1만 볼 때 p", "N3만 볼 때 p", "LZ만 볼 때 p",
+               "읽고 뛴 판수", "읽고 뛴 판 비율(%)", "읽고 뛴 판의 선방", "읽고 뛴 판의 선방률(%)",
+               "읽고 뛴 판의 선방률이 50%보다 높은가(단측 p)", "찍은 판수", "찍은 판의 선방", "찍은 판의 선방률(%)",
+               "골키퍼가 쓴 문맥별 판수(선방)",
                "왼쪽 비율(%)", "직전과 반대로 찬 비율(%)", "이어 찬 길이 평균", "이어 찬 길이 최장", "골 뒤 같은 쪽(%)",
                "선방 뒤 반대쪽(%)", "터치 시간 중앙값(ms)", "화면 이탈 판수"]
     rows = []
@@ -276,8 +336,17 @@ def quarter_table(results):
                    round(e["reinforce"]["p_gt"], 4)]
             row += [num(e["hit"][name][0] / e["hit"][name][1]) for name in ALL_HITS]
             row += [e["lz"]["c"], round(e["lz"]["norm"], 3), round(e["lz"]["ref_lo"], 3), round(e["lz"]["ref_hi"], 3),
-                    "읽힘(%s)" % "·".join(e["readable"]) if e["readable"] else "읽히지 않음",
-                    num(e["left"]), num(e["alt"]), round(e["mean_run"], 2), e["max_run"], num(e["win_stay"]),
+                    "읽힘(%s)" % "·".join(e["readable"]) if e["readable"] else "읽히지 않음"]
+            t, c = e["read_test"], e["contingency"]
+            row += [round(t["p"], 4), t["strongest"]] + [round(t["each"][name], 4) for name in ("N1", "N3", "LZ")]
+            if c["applies"]:
+                row += [c["n_read"], num(c["read_rate"]), c["saves_read"], num(c["save_rate_read"]),
+                        "" if not c["n_read"] else round(c["p_read"], 4), c["n_guess"], c["saves_guess"],
+                        num(c["save_rate_guess"]),
+                        ", ".join("%s %d(%d)" % (LEVEL_TEXT.get(lvl, lvl), m, s) for lvl, m, s in c["levels"])]
+            else:
+                row += [""] * 9
+            row += [num(e["left"]), num(e["alt"]), round(e["mean_run"], 2), e["max_run"], num(e["win_stay"]),
                     num(e["lose_shift"]), "" if e["rt_median"] is None else int(e["rt_median"]), e["away"]]
             rows.append(row)
     return header, rows
@@ -316,8 +385,12 @@ def comparison_table(results):
 def premise_table(results, group):
     """1쿼터 전제 확인: 참여자별 결과와 전체 참여자를 합친 결과."""
     header = ["참여자", "지표", "적중 수", "판수", "값(적중률 % 또는 LZ)", "이항 검정 p(50%보다 높은가)", "섞었을 때 평균(%)",
-              "섞었을 때 상위 5% 경계(%)", "순서 섞기 p", "난수 범위 하한(LZ)", "난수 범위 상한(LZ)", "난수보다 낮은가 p(LZ)"]
+              "섞었을 때 상위 5% 경계(%)", "순서 섞기 p", "난수 범위 하한(LZ)", "난수 범위 상한(LZ)", "난수보다 낮은가 p(LZ)",
+              "종합 p(난수 수열 기준)", "종합 p(순서 섞기 기준)"]
     rows = []
+
+    def p_or_blank(test):
+        return round(test["p"], 4) if test else ""
     for r in results:
         q1 = r["quarters"].get(1)
         if not q1:
@@ -327,10 +400,13 @@ def premise_table(results, group):
             sh = r["q1_shuffle"][name] if r["q1_shuffle"] else None
             rows.append([r["pid"], name, k, m, num(k / m), round(q1["p_gt"][name], 4),
                          num(sh["null_mean"]) if sh else "", num(sh["null_95"]) if sh else "",
-                         round(sh["p"], 4) if sh else "", "", "", ""])
+                         round(sh["p"], 4) if sh else "", "", "", "", "", ""])
         lz = q1["lz"]
-        rows.append([r["pid"], "LZ", "", q1["n"], round(lz["norm"], 3), "", "", "", "", round(lz["ref_lo"], 3),
-                     round(lz["ref_hi"], 3), round(lz["pct"], 4)])
+        shuffled = r["q1_shuffle"] or {}
+        rows.append([r["pid"], "LZ", "", q1["n"], round(lz["norm"], 3), "", "", "", p_or_blank(shuffled.get("LZ")),
+                     round(lz["ref_lo"], 3), round(lz["ref_hi"], 3), round(lz["pct"], 4), "", ""])
+        rows.append([r["pid"], FAMILY_LABEL, "", q1["n"], "", "", "", "", "", "", "", "",
+                     round(q1["read_test"]["p"], 4), p_or_blank(shuffled.get("family"))])
     pooled = group["q1_pooled"]
     label = "전체(%d명 합침)" % pooled["n_people"]
     for name in PREMISE:
@@ -340,13 +416,17 @@ def premise_table(results, group):
         sh = t["shuffle"]
         rows.append([label, name, t["k"], t["n"], num(t["rate"]), round(t["p_gt"], 4),
                      num(sh["null_mean"]) if sh else "", num(sh["null_95"]) if sh else "", round(sh["p"], 4) if sh else "",
-                     "", "", ""])
+                     "", "", "", "", ""])
     lz = pooled.get("lz")
     if lz:
         rows.append([label, "LZ(평균)", "", "", round(lz["mean"], 3), "", "", "", "",
                      "" if lz["null_lo"] is None else round(lz["null_lo"], 3),
                      "" if lz["null_hi"] is None else round(lz["null_hi"], 3),
-                     "" if lz["p_lt"] is None else round(lz["p_lt"], 4)])
+                     "" if lz["p_lt"] is None else round(lz["p_lt"], 4), "", ""])
+    family = pooled.get("family")
+    if family and pooled["n_people"]:
+        rows.append([label, FAMILY_LABEL, "", "", "", "", "", "", "", "", "", "",
+                     p_or_blank(family["random"]), p_or_blank(family["shuffle"])])
     return header, rows
 
 
@@ -369,8 +449,21 @@ def lz_diff_cell(ch):
     return "%+.2f (%s)" % (ch["diff"], "뚜렷한 변화" if ch["clear"] else "우연 범위 안")
 
 
-def build_report(results, dataset, group, inputs, figures=None):
-    """report.md의 내용을 만든다. figures: {참여자 ID: 그림 파일 이름}"""
+def baseline_text(n_per_quarter, n_sessions):
+    """버릇 없이 차는 가짜 키커의 '수반성의 강도'를 한 문장으로(견줄 기준)."""
+    base = contingency_baseline(n_per_quarter, n_sessions)
+    parts = ["%d쿼터는 평균 %s(가운데 95%%: %s~%s)" % (q, pct(b["share_mean"]), pct(b["share_lo"]), pct(b["share_hi"]))
+             for q, b in sorted(base["quarters"].items())]
+    saves = ", ".join("%d쿼터 %s" % (q, pct(b["save_read"])) for q, b in sorted(base["quarters"].items()))
+    return ("버릇 없이 반반으로 차는 가짜 키커 %d명을 같은 골키퍼와 붙여 보면, 기준을 우연히 넘는 문맥이 생겨서 %s의 판에서 골키퍼가 "
+            "'읽고' 뛰었다. 다만 그 판의 선방률은 %s로, 찍은 판과 다르지 않았다." % (base["n_sessions"], ", ".join(parts), saves))
+
+
+def build_report(results, dataset, group, inputs, figures=None, baseline_sessions=200):
+    """report.md의 내용을 만든다. figures: {참여자 ID: 그림 파일 이름}.
+
+    baseline_sessions는 '수반성의 강도'의 기준(버릇 없는 가짜 키커)을 만들 때 돌릴 세션 수.
+    """
     figures = figures or {}
     quarters = (1, 2, 3, 4)
     pairs = ((1, 2), (1, 3), (3, 4), (1, 4))
@@ -378,6 +471,9 @@ def build_report(results, dataset, group, inputs, figures=None):
     n = results[0]["n_per_quarter"] if results else 150
     crit, crit_strict = critical_count(n), critical_count(n, 0.01)
     lz_limit = lz_change(full[0], 1, 2)["limit"] if full else None
+    null_size = next((e["read_test"]["n_ref"] for r in results for e in r["quarters"].values() if e["n"] == n), 0)
+    lz_mean = next((e["lz"]["ref_mean"] for r in results for e in r["quarters"].values() if e["n"] == n), None)
+    limits = family_thresholds(n, ALPHA, results[0].get("n_read_ref") if results else None)
     out = ["# 승부차기 실습 분석 결과\n"]
     out.append("- 만든 때: %s" % datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
     for label, paths in inputs:
@@ -392,21 +488,45 @@ def build_report(results, dataset, group, inputs, figures=None):
                "값이 그 쿼터의 수열만으로 정해지고 골키퍼가 무엇이었는지와 상관없이 네 쿼터를 같은 잣대로 잴 수 있다. "
                "LZ 압축률은 수열이 얼마나 규칙적인지를 예측기 없이 재는 값이다. 같은 길이의 난수 수열 1,000개의 평균이 1이고, "
                "1보다 작을수록 규칙적이다(잘 압축된다).")
+    edge = []
+    if limits["hits"] is not None:
+        edge.append("N1이나 N3이 %d판 이상(%s) 맞히거나" % (limits["hits"], pct(limits["hits"] / n, 1)))
+    if limits["pieces"] is not None and lz_mean:
+        edge.append("LZ 압축률이 %.2f 이하여야" % (limits["pieces"] / lz_mean))
+    out.append("- **'읽힘' 판정**은 세 주 지표를 함께 보고 한다. 지표마다 따로 5%% 수준으로 판정하면 버릇 없이 차는 사람도 한 쿼터에 약 9%%가 "
+               "'읽힘'으로 나오기 때문이다. 그래서 세 지표 가운데 가장 강한 것을, 같은 길이의 난수 수열 %s개에서 똑같이 뽑은 '가장 강한 것'과 견주어 "
+               "**종합 p**를 내고, 종합 p<.05일 때만 '읽힘'으로 적는다. 이렇게 하면 버릇 없이 차는 사람이 한 쿼터에서 '읽힘'으로 나올 확률이 "
+               "5%%를 넘지 않는다(적중 수와 LZ 값이 띄엄띄엄해서 5%%에 딱 맞지는 않고, 이 판수에서는 %s다). "
+               "%s '읽힘' 옆에 적은 지표 이름은 그 쿼터에서 지표 하나만 봐도 뚜렷했던(단측 p<.05) 것들이다."
+               % ("{:,}".format(null_size), pct(limits["rate"], 1),
+                  ("%d판이면 대략 %s 한다(지표 하나만 볼 때의 경계인 %d판보다 조금 엄격하다)." % (n, " ".join(edge), crit)) if edge else ""))
     out.append("- **받은 강화**는 골 성공률(= 1 − 골키퍼 선방률)이다. '덜 읽히게 됐는가'를 재는 지표가 아니라, 그 쿼터에 실제로 받은 강화의 양으로 따로 본다. "
                "1·4쿼터의 골 수는 선택과 무관하게 미리 정해져 있다(1쿼터는 절반, 4쿼터는 3쿼터와 같은 수).")
     out.append("- **골키퍼를 파고든 경우**: 무작위로 차면 읽는 골키퍼를 상대로도 골이 50%% 들어간다. 그래서 2·3쿼터의 골 성공률이 50%%보다 뚜렷이 높으면"
                "(단측 이항 검정 p<.05. %d판이면 %d골 이상) '읽히지 않게' 찬 것을 넘어 '골키퍼 예상의 반대로' 찬 것으로 보고 이렇게 표시한다(구분: 파고듦). "
                "반대로 뚜렷이 낮으면 '읽힘', 어느 쪽도 아니면 '50%% 근처'다." % (n, crit))
+    out.append("- **수반성의 강도**는 읽는 골키퍼의 쿼터(2·3쿼터)에서 골키퍼가 실제로 '읽고 뛴' 판의 비율과 그 판에서의 선방률이다. "
+               "골키퍼는 두 쪽 횟수의 차이가 우연한 흔들림의 표준편차 한 개(√횟수) 이상인 문맥이 있을 때만 그 문맥으로 방향을 정하고(읽고 뛴 판), "
+               "그런 문맥이 하나도 없으면 무작위로 뛴다(찍은 판). 찍은 판에서는 어떻게 차든 골 확률이 50%라서 결과가 선택과 무관하다. "
+               "읽고 뛴 판에서는 결과가 '지난 선택에서 읽힌 대로 찼는가'에 달려 있다(읽힌 대로 차면 선방, 벗어나면 골). "
+               "즉 읽고 뛴 판의 비율은 수반성이 걸려 있던 판의 비율이고, 그 판의 선방률은 골키퍼가 읽은 것이 실제로 맞은 비율이다.")
+    out.append("  - 두 값은 함께 본다. %s 읽고 뛴 판의 선방률이 50%%보다 뚜렷이 높아야 '읽혀서 막혔다'고 할 수 있다. "
+               "50%% 근처면 수반성은 걸려 있었지만 읽을 버릇이 없었던 것이고, 50%%보다 낮으면 읽은 것과 반대로 찬 것이다. "
+               "읽고 뛴 판이 거의 없으면 그 버릇은 그 골키퍼가 볼 수 없는 종류여서 수반성이 사실상 걸리지 않은 것이다."
+               % baseline_text(n, baseline_sessions))
     out.append("- P1·P2·P3은 게임 중에 골키퍼 쪽에서 기록한 예측기(직전 1번 / 직전 2번 / 직전 3번과 직전 판의 골·선방)이고, 최근 %d판만 세어 예측한다. "
                "2쿼터 골키퍼는 P1, 3쿼터 골키퍼는 P3이었으므로 그 쿼터의 P1·P3 적중률은 선방률과 같다. "
                "N2와 K4·K5(직전 4번 / 5번, 최근 %d판)는 보조 지표다." % (PREDICTOR_WINDOW, PREDICTOR_WINDOW))
-    out.append("- \\* 표시는 50%와 다르다는 뜻이다(양측 이항 검정 p<.05). LZ의 \\*는 난수 수열의 95% 범위를 벗어났다는 뜻이다. "
+    out.append("- \\* 표시는 그 값 하나만 봤을 때 50%와 다르다는 뜻이다(양측 이항 검정 p<.05). LZ의 \\*는 난수 수열의 95% 범위를 벗어났다는 뜻이다. "
+               "\\*는 '읽힘' 판정(종합 p)과 다른 표시다. \\*가 붙어도 종합 p가 .05 이상이면 '읽힘'으로 적지 않는다. "
                "적중률이 50%보다 뚜렷이 '낮은' 것도 버릇이 없다는 뜻이 아니다. 예측기가 한 박자씩 늦게 따라가는 규칙적인 패턴(예: 왼왼오오 반복)에서 그렇게 나온다.")
     out.append("- 한 쿼터(%d판)에서는 적중률이 %s 이상이어야 50%%보다 높다고 볼 수 있고(단측 5%%), 두 쿼터의 적중률 차이는 약 %.0f%%p%s를 넘어야 우연과 구분된다. "
                "30판 블록은 버릇이 없어도 33~67%% 사이를 오르내리므로 흐름을 보는 용도로만 쓴다."
                % (n, pct(crit / n, 1), 100 * detectable_difference(n),
                   ", LZ 압축률 차이는 약 %.2f" % lz_limit if lz_limit is not None else ""))
-    out.append("- 지표를 여러 개 한꺼번에 보기 때문에 우연히 \\*가 붙는 칸이 몇 개는 나올 수 있다. '자동 판정'은 정해 둔 규칙으로 기계적으로 낸 1차 판정이며 최종 해석은 사람이 한다.\n")
+    out.append("- 지표를 여러 개 한꺼번에 보기 때문에 우연히 \\*가 붙는 칸이 몇 개는 나올 수 있다(그래서 '읽힘'은 종합 p로 판정한다). "
+               "종합 p도 참여자 수 × 4개 쿼터를 한꺼번에 보면 한두 칸은 우연히 .05 아래로 나올 수 있다. "
+               "'자동 판정'은 정해 둔 규칙으로 기계적으로 낸 1차 판정이며 최종 해석은 사람이 한다.\n")
 
     out.append("## 1. 자료 목록\n")
     rows = []
@@ -443,8 +563,11 @@ def build_report(results, dataset, group, inputs, figures=None):
     matrix("표 2-1. 주 지표: N1·N3 적중률과 LZ 압축률",
            [("N1", lambda e: mark(e, "N1")), ("N3", lambda e: mark(e, "N3")), ("LZ", lz_mark)],
            "쿼터 사이의 비교는 이 표로 한다. 적중률은 낮아질수록, LZ 압축률은 1에 가까워질수록 덜 읽히는 것이다.")
+    matrix("표 2-2. 세 주 지표를 함께 본 '읽힘' 판정", [("판정", lambda e: read_cell(e, reasons=True))],
+           "괄호 안은 종합 p(세 지표 가운데 가장 강한 것을 난수 수열의 '가장 강한 것'과 견준 값)이다. p<.05면 '읽힘'이고, "
+           "쌍점 뒤는 지표 하나만 봐도 뚜렷했던 지표다.")
 
-    out.append("### 표 2-2. 실제로 받은 강화의 양: 골 성공률(= 1 − 골키퍼 선방률)\n")
+    out.append("### 표 2-3. 실제로 받은 강화의 양: 골 성공률(= 1 − 골키퍼 선방률)\n")
     out.append("1·4쿼터는 선택과 무관하게 정해진 값이고, 2·3쿼터만 차는 방식에 따라 달라진다. 2쿼터의 선방률은 P1 적중률, 3쿼터의 선방률은 P3 적중률과 같다.\n")
     rows = []
     for r in full:
@@ -464,15 +587,25 @@ def build_report(results, dataset, group, inputs, figures=None):
     out.append("참여자 수 × 2개 쿼터를 한꺼번에 보므로, 아무도 파고들지 않았어도 한 건쯤은 우연히 표시될 수 있다(p값을 같이 볼 것). "
                "%d판 중 %d골 이상(p<.01)이면 우연으로 보기 어렵다.\n" % (n, crit_strict))
 
-    matrix("표 2-3. 골키퍼 쪽 기록: P1·P2·P3 적중률",
+    out.append("### 표 2-4. 수반성의 강도: 골키퍼가 읽고 뛴 판의 비율과 그 판의 선방률\n")
+    out.append("골키퍼가 기준에 드는 문맥으로 방향을 정한 판이 '읽고 뛴 판', 그런 문맥이 없어 무작위로 뛴 판이 '찍은 판'이다. "
+               "찍은 판의 결과는 선택과 무관하다(선방률 50%% 근처). \\* = 읽고 뛴 판의 선방률이 50%%와 다름(양측 이항 검정 p<.05). "
+               "%s\n" % baseline_text(n, baseline_sessions))
+    rows = []
+    for r in full:
+        rows.append([r["pid"]] + [cell for q in (2, 3) for cell in contingency_cells(r["quarters"][q])])
+    out.append(md_table(["참여자", "2쿼터(P1) 읽고 뛴 판 (비율)", "2쿼터 읽고 뛴 판의 선방률", "2쿼터 찍은 판의 선방률",
+                         "3쿼터(P3) 읽고 뛴 판 (비율)", "3쿼터 읽고 뛴 판의 선방률", "3쿼터 찍은 판의 선방률"], rows))
+
+    matrix("표 2-5. 골키퍼 쪽 기록: P1·P2·P3 적중률",
            [(name, lambda e, name=name: mark(e, name)) for name in LOGGED],
            "게임 중에 최근 %d판으로 예측한 기록이다. 골키퍼가 그때그때 얼마나 읽을 수 있었는지를 보여 준다. "
            "쿼터 초반에는 앞 쿼터의 기록으로 예측하므로, 버릇이 바뀐 직후에는 주 지표보다 낮게 나온다." % PREDICTOR_WINDOW)
-    matrix("표 2-4. 보조 예측기: N2와 더 긴 K4·K5", [(name, lambda e, name=name: mark(e, name)) for name in ("N2", "K4", "K5")],
+    matrix("표 2-6. 보조 예측기: N2와 더 긴 K4·K5", [(name, lambda e, name=name: mark(e, name)) for name in ("N2", "K4", "K5")],
            "주 지표가 내려갔는데 더 긴 예측기의 적중률이 그대로거나 올라가면 '덜 읽히게 된 것'이 아니라 '버릇이 더 긴 패턴으로 옮겨 간 것'일 수 있다.")
-    matrix("표 2-5. 버릇 지표: 쏠림과 번갈아 차기", [("왼쪽으로 찬 비율", lambda e: pct(e["left"])),
+    matrix("표 2-7. 버릇 지표: 쏠림과 번갈아 차기", [("왼쪽으로 찬 비율", lambda e: pct(e["left"])),
                                           ("직전과 반대로 찬 비율", lambda e: pct(e["alt"]))])
-    matrix("표 2-6. 버릇 지표: 직전 판의 결과에 따른 선택", [("골 뒤 같은 쪽", lambda e: pct(e["win_stay"])),
+    matrix("표 2-8. 버릇 지표: 직전 판의 결과에 따른 선택", [("골 뒤 같은 쪽", lambda e: pct(e["win_stay"])),
                                                ("선방 뒤 반대쪽", lambda e: pct(e["lose_shift"]))])
 
     out.append("## 3. 전제 확인: 1쿼터에 읽히는 버릇이 있었나\n")
@@ -498,9 +631,31 @@ def build_report(results, dataset, group, inputs, figures=None):
         q1 = r["quarters"].get(1)
         if q1:
             lz = q1["lz"]
-            rows.append([r["pid"], "%.2f" % lz["norm"], "%.2f ~ %.2f" % (lz["ref_lo"], lz["ref_hi"]), lz_where(q1)])
-    out.append("1쿼터의 LZ 압축률. 난수 수열의 95% 범위보다 낮으면 무작위보다 규칙적인 수열이다.\n")
-    out.append(md_table(["참여자", "LZ 압축률(무작위=1)", "같은 길이 난수 수열의 95% 범위", "위치"], rows))
+            sh = (r["q1_shuffle"] or {}).get("LZ")
+            rows.append([r["pid"], "%.2f" % lz["norm"], "%.2f ~ %.2f" % (lz["ref_lo"], lz["ref_hi"]), lz_where(q1),
+                         pvalue(sh["p"]) if sh else "–"])
+    out.append("1쿼터의 LZ 압축률. 난수 수열의 95% 범위보다 낮으면 무작위보다 규칙적인 수열이다. "
+               "순서 섞기 검정은 같은 수열의 순서를 섞은 것보다 규칙적인지(조각 수가 적은지)를 본 것이다.\n")
+    out.append(md_table(["참여자", "LZ 압축률(무작위=1)", "같은 길이 난수 수열의 95% 범위", "위치", "순서 섞기 검정"], rows))
+    rows = []
+    for r in results:
+        q1 = r["quarters"].get(1)
+        if q1:
+            t = q1["read_test"]
+            sh = (r["q1_shuffle"] or {}).get("family")
+            if not q1["readable"]:
+                kind = "읽히는 버릇이 뚜렷하지 않음"
+            elif sh is None:
+                kind = "읽힘"
+            elif sh["p"] < ALPHA:
+                kind = "읽힘: 순서에 버릇이 있음"
+            else:
+                kind = "읽힘: 순서보다는 한쪽 쏠림일 수 있음"
+            rows.append([r["pid"], t["strongest"], pvalue(t["p"]), pvalue(sh["p"]) if sh else "–", kind])
+    out.append("세 주 지표(N1·N3·LZ)를 함께 본 판정. '난수 수열 기준'은 반반으로 무작위로 찬 수열과 견준 것이라 한쪽 쏠림도 버릇으로 잡힌다"
+               "(골키퍼도 쏠림을 읽는다). '순서 섞기 기준'은 그 사람의 좌우 비율은 그대로 두고 순서만 섞은 것과 견준 것이라 순서에 든 버릇만 본다. "
+               "앞의 것은 뚜렷한데 뒤의 것이 뚜렷하지 않으면 버릇이 순서가 아니라 쏠림에 있다는 뜻이다.\n")
+    out.append(md_table(["참여자", "가장 강한 지표", "종합 p (난수 수열 기준)", "종합 p (순서 섞기 기준)", "판정"], rows))
 
     pooled = group["q1_pooled"]
     out.append("### 표 3-2. 전체 참여자를 합친 결과\n")
@@ -523,6 +678,15 @@ def build_report(results, dataset, group, inputs, figures=None):
             out.append("LZ 압축률의 참여자 평균은 %.2f이다. 난수 수열을 %d개씩 뽑아 평균 냈을 때의 95%% 범위는 %.2f ~ %.2f이고, "
                        "평균이 이만큼 낮게 나올 확률은 %s이다.\n" % (lz["mean"], lz["n_people"], lz["null_lo"], lz["null_hi"],
                                                         pvalue(lz["p_lt"])))
+        family = pooled.get("family") or {}
+        if family.get("random") or family.get("shuffle"):
+            parts = []
+            if family.get("random"):
+                parts.append("난수 수열 기준 %s(가장 강한 지표 %s)" % (pvalue(family["random"]["p"]), family["random"]["strongest"]))
+            if family.get("shuffle"):
+                parts.append("순서 섞기 기준 %s(가장 강한 지표 %s)" % (pvalue(family["shuffle"]["p"]), family["shuffle"]["strongest"]))
+            out.append("세 주 지표를 전체로 합쳐서 함께 본 종합 p는 %s이다. 사람마다 낸 값을 더한 뒤(적중 수와 LZ 조각 수) 가장 강한 것을 "
+                       "같은 방식으로 합친 귀무 분포의 '가장 강한 것'과 견준 것이다.\n" % ", ".join(parts))
     else:
         out.append("1쿼터 기록이 있는 참여자가 없다.\n")
 
@@ -621,6 +785,9 @@ def build_report(results, dataset, group, inputs, figures=None):
         text = exploit_text(r)
         if text:
             out.append("- 골키퍼를 파고든 경우: %s" % text)
+        text = levels_text(r)
+        if text:
+            out.append("- 골키퍼가 쓴 문맥(수반성의 강도의 내역): %s" % text)
         if r.get("notes"):
             out.append("- 자동 판정(참고용):")
             out.extend("  - %s" % note for note in r["notes"])

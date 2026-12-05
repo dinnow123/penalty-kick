@@ -15,6 +15,9 @@
   var PRACTICE_TRIALS = 5;
   var PRACTICE_SAVES = 2;
   var PREDICTOR_WINDOW = 150;   // 예측기가 세는 범위: 최근 150판
+  // 문맥을 쓰는 기준: 두 쪽 횟수의 차이² >= KEEPER_MIN_CHI × 본 횟수일 때만 그 문맥으로 정하고,
+  // 못 미치면 더 짧은 문맥으로 내려간다. 끝까지 못 미치면 무작위('rand').
+  var KEEPER_MIN_CHI = 1;
   var STREAM_P1 = 0;
   var STREAM_SCHEDULE = 3;
   var STREAM_PRACTICE = 4;
@@ -63,14 +66,20 @@
 
   // ---------- 예측기 ----------
 
+  function pick(options, a, b, fallback) {
+    if (options[a] !== undefined && options[a] !== null) return options[a];
+    if (options[b] !== undefined && options[b] !== null) return options[b];
+    return fallback;
+  }
+
   function ContextPredictor(k, useOutcome, seed, options) {
     options = options || {};
     this.k = k;
     this.useOutcome = !!useOutcome;
     this.window = options.window || 0;
-    this.minMargin = options.minMargin || options.min_margin || 1;
-    // 근거가 충분할 때만 그 문맥을 쓰는 기준: 차이² >= minChi × 횟수 (0이면 끔). Python의 min_chi와 같다.
-    this.minChi = options.minChi || options.min_chi || 0;
+    // 옵션 이름은 Python과 같은 min_margin, min_chi도 받는다. 주지 않으면 1과 0(조금이라도 많은 쪽).
+    this.minMargin = pick(options, 'minMargin', 'min_margin', 1);
+    this.minChi = pick(options, 'minChi', 'min_chi', 0);
     this.rng = new Mulberry32(seed);
     this.levels = [];
     for (var j = k; j >= 0; j--) this.levels.push([j, this.useOutcome]);
@@ -220,10 +229,13 @@
     for (var i = 0; i < PREDICTOR_SPECS.length; i++) {
       var spec = PREDICTOR_SPECS[i];
       // 주지 않은 옵션은 기본값을 따른다. window에 0이나 null을 주면 첫 판부터 계속 쌓는다(대조용).
-      var opts = { window: PREDICTOR_WINDOW };
+      var opts = { window: PREDICTOR_WINDOW, min_chi: KEEPER_MIN_CHI };
       var given = predictorOptions[spec[0]] || {};
       for (var key in given) {
-        if (Object.prototype.hasOwnProperty.call(given, key)) opts[key] = given[key];
+        if (!Object.prototype.hasOwnProperty.call(given, key)) continue;
+        // 같은 옵션을 다른 이름으로 준 경우에도 준 값이 기본값을 덮어쓰게 한다
+        var name = key === 'minChi' ? 'min_chi' : (key === 'minMargin' ? 'min_margin' : key);
+        opts[name] = given[key];
       }
       this.predictors.push(new ContextPredictor(spec[1], spec[2], subSeed(this.seed, STREAM_P1 + i), opts));
       this.names.push(spec[0]);
@@ -265,10 +277,13 @@
       plan.mode = 'sched';
       plan.save = this.scheduleFor(this.q)[this.t];
       plan.keeper = null;
+      plan.keeperLvl = '';
     } else {
+      var chosen = preds[this.names.indexOf(keeperName)];
       plan.mode = keeperName;
       plan.save = null;
-      plan.keeper = preds[this.names.indexOf(keeperName)][0];
+      plan.keeper = chosen[0];
+      plan.keeperLvl = chosen[1];
     }
     this.plan = plan;
     return plan;
@@ -281,7 +296,9 @@
     var goal = keeper !== shot ? 1 : 0;
     var row = {
       q: plan.q, t: plan.t, trial: plan.trial, shot: shot, keeper: keeper, goal: goal,
-      gk_mode: plan.mode, gk_plan: plan.save === null ? '' : (plan.save ? 'save' : 'goal')
+      gk_mode: plan.mode, gk_plan: plan.save === null ? '' : (plan.save ? 'save' : 'goal'),
+      // 골키퍼가 이번 판에 쓴 문맥 단계('k1', 'k3o' 등). 'rand'면 무작위로 뛴 판
+      gk_lvl: plan.keeperLvl
     };
     var i;
     for (i = 0; i < this.names.length; i++) {
@@ -428,6 +445,7 @@
   return {
     N_QUARTERS: N_QUARTERS,
     PREDICTOR_WINDOW: PREDICTOR_WINDOW,
+    KEEPER_MIN_CHI: KEEPER_MIN_CHI,
     TRIALS_PER_QUARTER: TRIALS_PER_QUARTER,
     BLOCK_SIZE: BLOCK_SIZE,
     PRACTICE_TRIALS: PRACTICE_TRIALS,

@@ -24,10 +24,13 @@ class ContextPredictor:
         use_outcome 직전 판의 결과(골/선방)를 문맥에 추가할지
         seed        무작위 찍기에 쓰는 시드
         window      숫자면 최근 그만큼의 판만 센다(게임의 골키퍼는 150. engine.PREDICTOR_WINDOW). None이면 첫 판부터 계속 쌓는다.
-        min_margin  두 횟수의 차이가 이 값 이상일 때만 그 문맥으로 예측(1 = 조금이라도 많으면 예측. 확정 설계).
-        min_chi     차이의 제곱이 (두 횟수의 합 × min_chi) 이상일 때만 그 문맥으로 예측(0 = 끔. 확정 설계).
+        min_margin  두 횟수의 차이가 이 값 이상일 때만 그 문맥으로 예측(1 = 조금이라도 많으면 예측).
+        min_chi     차이의 제곱이 (두 횟수의 합 × min_chi) 이상일 때만 그 문맥으로 예측(0 = 끔).
                     횟수가 많을수록 더 큰 차이를 요구한다. 1이면 9번 중 6:3, 75번 중 42:33부터 쓴다.
-                    min_margin과 함께 주면 둘 다 만족해야 한다. 골키퍼 규칙 검토용(analysis/keeper_rules.py).
+                    min_margin과 함께 주면 둘 다 만족해야 한다.
+        이 클래스의 기본값(min_margin=1, min_chi=0)은 "조금이라도 많이 나온 쪽"으로 예측하는 다수결이고,
+        분석용 예측기(N1~N3, K4·K5)가 이것을 쓴다. 게임의 골키퍼(P1·P2·P3)는 엔진이 min_chi=1("비례" 기준.
+        engine.KEEPER_MIN_CHI)을 넘겨서 만든다.
         """
         self.k = k
         self.use_outcome = use_outcome
