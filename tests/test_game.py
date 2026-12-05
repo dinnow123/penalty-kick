@@ -82,15 +82,17 @@ def test_docs_has_no_study_talk():
     banned = ["가설", "분석", "수반", "조형", "기저선", "강화", "조건형성", "시뮬", "가짜", "실험", "연구",
               "Neuringer", "Lempel", "hypothes", "analysis", "operant", "baseline", "contingen", "shaping",
               "yoked", "simulat"]
-    # 예외는 안내 화면의 두 문장뿐이다(2026-12-05 사용자 요청: 무엇을 위한 것인지, 자료를 어떻게 다루는지). 이 문장 그대로, 한 번씩만.
-    allowed = ["이 실험은 학습심리학 과제를 위한 실험입니다.", "본 실험에서 사용된 데이터는 철저하게 관리하겠습니다."]
+    # 예외는 안내 화면의 세 문장뿐이다(2026-12-05 사용자 요청: 무엇을 위한 것인지, 자료를 어떻게 다루는지, 위험이 있는지).
+    # 이 문장 그대로, 한 번씩만.
+    allowed = ["이 실험은 학습심리학 과제를 위한 실험입니다.", "본 실험에서 사용된 데이터는 철저하게 관리하겠습니다.",
+               "이 실험으로 예상되는 위험은 없습니다."]
 
     def without_allowed(text):
         for sentence in allowed:
             text = text.replace(sentence, "")
         return text
 
-    assert [read("index.html").count(sentence) for sentence in allowed] == [1, 1]
+    assert [read("index.html").count(sentence) for sentence in allowed] == [1, 1, 1]
     for name in GAME_FILES[1:]:
         assert [word for word in banned if word in without_allowed(read(name))] == [], name
     # 설명 화면(app.js 안의 글) 전에 보이는 글에는 골키퍼가 읽는다는 말이 없어야 한다
