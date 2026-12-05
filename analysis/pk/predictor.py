@@ -18,18 +18,22 @@ from .rng import Mulberry32
 
 
 class ContextPredictor:
-    def __init__(self, k, use_outcome=False, seed=0, window=None, min_margin=1, name=None):
+    def __init__(self, k, use_outcome=False, seed=0, window=None, min_margin=1, min_chi=0, name=None):
         """
         k           문맥에 쓰는 최근 선택의 수
         use_outcome 직전 판의 결과(골/선방)를 문맥에 추가할지
         seed        무작위 찍기에 쓰는 시드
-        window      None이면 첫 판부터 계속 쌓는다(확정 설계). 숫자면 최근 그만큼의 판만 센다(대안 검토용).
+        window      숫자면 최근 그만큼의 판만 센다(게임의 골키퍼는 150. engine.PREDICTOR_WINDOW). None이면 첫 판부터 계속 쌓는다.
         min_margin  두 횟수의 차이가 이 값 이상일 때만 그 문맥으로 예측(1 = 조금이라도 많으면 예측. 확정 설계).
+        min_chi     차이의 제곱이 (두 횟수의 합 × min_chi) 이상일 때만 그 문맥으로 예측(0 = 끔. 확정 설계).
+                    횟수가 많을수록 더 큰 차이를 요구한다. 1이면 9번 중 6:3, 75번 중 42:33부터 쓴다.
+                    min_margin과 함께 주면 둘 다 만족해야 한다. 골키퍼 규칙 검토용(analysis/keeper_rules.py).
         """
         self.k = k
         self.use_outcome = use_outcome
         self.window = window
         self.min_margin = min_margin
+        self.min_chi = min_chi
         self.name = name or ("k%d%s" % (k, "o" if use_outcome else ""))
         self.rng = Mulberry32(seed)
 
@@ -70,10 +74,12 @@ class ContextPredictor:
             table = self.counts[li]
             left = table[2 * key]
             right = table[2 * key + 1]
-            if left - right >= self.min_margin:
-                return 0, li
-            if right - left >= self.min_margin:
-                return 1, li
+            diff = left - right
+            side = 0
+            if diff < 0:
+                diff, side = -diff, 1
+            if diff >= self.min_margin and diff * diff >= self.min_chi * (left + right):
+                return side, li
         return self.rng.bit(), len(self.levels)
 
     def update(self, choice, outcome):
@@ -97,10 +103,16 @@ class ContextPredictor:
     def level_name(self, li):
         return self.level_names[li]
 
+    def context_counts(self):
+        """지금 문맥에서 각 단계의 (왼쪽 횟수, 오른쪽 횟수). 기록이 모자라 쓸 수 없는 단계는 None."""
+        keys = self._cached_keys or self._keys()
+        return [None if key < 0 else (self.counts[li][2 * key], self.counts[li][2 * key + 1])
+                for li, key in enumerate(keys)]
 
-def run_online(choices, outcomes, k, use_outcome=False, seed=0, window=None, min_margin=1):
+
+def run_online(choices, outcomes, k, use_outcome=False, seed=0, window=None, min_margin=1, min_chi=0):
     """수열 전체를 한 판씩 예측→갱신하며 돌린다. (예측 목록, 단계 이름 목록)을 돌려준다."""
-    p = ContextPredictor(k, use_outcome, seed, window, min_margin)
+    p = ContextPredictor(k, use_outcome, seed, window, min_margin, min_chi)
     preds, levels = [], []
     for c, o in zip(choices, outcomes):
         d, li = p.predict()

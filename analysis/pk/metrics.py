@@ -201,9 +201,12 @@ def lz_normalized(seq, n_ref=1000, seed=20261205):
 
 # ---------- 예측기 돌리기 ----------
 
-def online_hits(shots, goals, k, use_outcome=False, seed=0, window=None, min_margin=1):
-    """첫 판부터 계속 쌓는 예측기를 돌려 판마다 적중(1)/빗나감(0)을 돌려준다."""
-    p = ContextPredictor(k, use_outcome, seed, window, min_margin)
+def online_hits(shots, goals, k, use_outcome=False, seed=0, window=None, min_margin=1, min_chi=0):
+    """예측기를 빈 표에서 시작해 한 판씩 돌려 판마다 적중(1)/빗나감(0)을 돌려준다.
+
+    window를 주면 최근 그만큼의 판만 세고, 주지 않으면 첫 판부터 계속 쌓는다.
+    """
+    p = ContextPredictor(k, use_outcome, seed, window, min_margin, min_chi)
     hits = []
     for c, o in zip(shots, goals):
         d, _ = p.predict()

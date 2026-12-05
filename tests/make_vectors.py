@@ -99,10 +99,13 @@ def main():
     cases.append(engine_case("dev-20", "DEVA5555", shots=[rnd.getrandbits(1) for _ in range(80)], n=20))
     cases.append(engine_case("dev-odd-7", "DEVB6666", shots=[rnd.getrandbits(1) for _ in range(28)], n=7))
     cases.append(engine_case("dev-45", "DEVC7777", shots=[rnd.getrandbits(1) for _ in range(180)], n=45))
-    # 대안 검토용 옵션(최근 150판만 세기)
-    window = {"P1": {"window": 150}, "P2": {"window": 150}, "P3": {"window": 150}}
-    cases.append(engine_case("window150-switcher", "WNDA8888", kicker=make_kicker("switcher", seed=8), options=window))
-    cases.append(engine_case("window150-wsls80", "WNDB9999", kicker=make_kicker("wsls80", seed=9), options=window))
+    # 옵션을 바꾼 경우: 예전 방식(첫 판부터 누적)과 더 짧은 범위(최근 60판)
+    cumulative = {"P1": {"window": None}, "P2": {"window": None}, "P3": {"window": None}}
+    cases.append(engine_case("cumulative-switcher", "WNDA8888", kicker=make_kicker("switcher", seed=8), options=cumulative))
+    cases.append(engine_case("cumulative-wsls80", "WNDB9999", kicker=make_kicker("wsls80", seed=9), options=cumulative))
+    window60 = {"P1": {"window": 60}, "P2": {"window": 60}, "P3": {"window": 60}}
+    cases.append(engine_case("window60-switcher", "WNDC2222", kicker=make_kicker("switcher", seed=10), options=window60))
+    cases.append(engine_case("window60-pattern", "WNDD3333", kicker=make_kicker("pattern_noisy", seed=11), options=window60))
     data["engine"] = cases
 
     data["codec"] = []

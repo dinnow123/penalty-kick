@@ -9,7 +9,7 @@
 
 import statistics as st
 
-from .engine import BLOCK_SIZE
+from .engine import BLOCK_SIZE, PREDICTOR_WINDOW
 from .metrics import (alternation_rate, binom_test, left_rate, lz_normalized, online_hits, rate,
                       run_histogram, run_lengths, shuffle_test, sign_flip_test, two_proportions,
                       wilson_ci, win_stay_lose_shift)
@@ -17,7 +17,7 @@ from .records import check_integrity
 from .rng import STREAM_EXTRA, sub_seed
 
 LOGGED = ("P1", "P2", "P3")                       # 게임에서 기록한 예측기
-EXTRA = (("K4", 4, False), ("K5", 5, False))      # 훈련에 쓰지 않은 더 긴 예측기(첫 판부터 누적)
+EXTRA = (("K4", 4, False), ("K5", 5, False))      # 훈련에 쓰지 않은 더 긴 예측기(골키퍼처럼 최근 150판만 셈)
 RESET = (("N1", 1, False), ("N2", 2, False), ("N3", 3, True))   # 쿼터마다 빈 표에서 새로 배우는 예측기
 ALL_SPECS = (("P1", 1, False), ("P2", 2, False), ("P3", 3, True)) + EXTRA
 HIT_NAMES = LOGGED + tuple(n for n, _, _ in EXTRA) + tuple(n for n, _, _ in RESET)
@@ -41,7 +41,8 @@ def analyze_session(session, n_shuffle=1000, n_lz_ref=1000):
     goals = session.column("goal")
     hits = {name: session.column(name.lower() + "_hit") for name in LOGGED}
     for i, (name, k, wo) in enumerate(EXTRA):
-        hits[name] = online_hits(shots, goals, k, wo, sub_seed(session.seed, STREAM_EXTRA + i))
+        hits[name] = online_hits(shots, goals, k, wo, sub_seed(session.seed, STREAM_EXTRA + i),
+                                 window=PREDICTOR_WINDOW)
 
     result = {"pid": session.pid, "title": session.title(), "source": session.source,
               "label": session.label, "n_per_quarter": n, "complete": session.complete,

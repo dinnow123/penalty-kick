@@ -14,6 +14,7 @@
   var BLOCK_SIZE = 30;
   var PRACTICE_TRIALS = 5;
   var PRACTICE_SAVES = 2;
+  var PREDICTOR_WINDOW = 150;   // 예측기가 세는 범위: 최근 150판
   var STREAM_P1 = 0;
   var STREAM_SCHEDULE = 3;
   var STREAM_PRACTICE = 4;
@@ -211,8 +212,13 @@
     this.names = [];
     for (var i = 0; i < PREDICTOR_SPECS.length; i++) {
       var spec = PREDICTOR_SPECS[i];
-      this.predictors.push(new ContextPredictor(spec[1], spec[2], subSeed(this.seed, STREAM_P1 + i),
-        predictorOptions[spec[0]]));
+      // 주지 않은 옵션은 기본값을 따른다. window에 0이나 null을 주면 첫 판부터 계속 쌓는다(대조용).
+      var opts = { window: PREDICTOR_WINDOW };
+      var given = predictorOptions[spec[0]] || {};
+      for (var key in given) {
+        if (Object.prototype.hasOwnProperty.call(given, key)) opts[key] = given[key];
+      }
+      this.predictors.push(new ContextPredictor(spec[1], spec[2], subSeed(this.seed, STREAM_P1 + i), opts));
       this.names.push(spec[0]);
     }
     this.schedRng = new Mulberry32(subSeed(this.seed, STREAM_SCHEDULE));
@@ -414,6 +420,7 @@
 
   return {
     N_QUARTERS: N_QUARTERS,
+    PREDICTOR_WINDOW: PREDICTOR_WINDOW,
     TRIALS_PER_QUARTER: TRIALS_PER_QUARTER,
     BLOCK_SIZE: BLOCK_SIZE,
     PRACTICE_TRIALS: PRACTICE_TRIALS,

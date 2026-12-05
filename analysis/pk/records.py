@@ -122,8 +122,9 @@ def simulate_session(kicker, pid, n_per_quarter=TRIALS_PER_QUARTER, label=None, 
     eng = Engine(fnv1a32(pid), n_per_quarter=n_per_quarter, **engine_kwargs)
     rows = []
     while not eng.finished:
-        eng.prepare()
-        shot = kicker.choose()
+        plan = eng.prepare()
+        # 골키퍼의 표를 들여다보는 가상 키커(OracleKicker)만 엔진을 건네받는다
+        shot = kicker.choose_with_engine(eng, plan) if hasattr(kicker, "choose_with_engine") else kicker.choose()
         row = eng.resolve(shot)
         kicker.observe(shot, row["goal"])
         rows.append(row)

@@ -333,3 +333,108 @@ def test_vectors_match_reference():
         shots = ["LR".index(c) for c in v["shots"]]
         keepers = ["LR".index(c) for c in v["keepers"]]
         assert encode_code(v["pid"], shots, keepers, v["n_quarters"], v["n_per_quarter"], **v["args"]) == v["code"]
+
+
+# ---------- 예측기가 세는 범위와 '근거가 충분할 때만' 옵션 ----------
+
+def test_engine_counts_only_the_last_150_trials_by_default():
+    from pk.engine import PREDICTOR_WINDOW
+    assert PREDICTOR_WINDOW == 150
+    pid = "WNDA8888"
+    names = ("P1", "P2", "P3")
+    default = run("switcher", pid)
+    explicit = run("switcher", pid, predictor_options={n: {"window": 150} for n in names})
+    cumulative = run("switcher", pid, predictor_options={n: {"window": None} for n in names})
+    assert default.column("keeper") == explicit.column("keeper")
+    assert default.column("p3") == explicit.column("p3")
+    # 첫 150판은 어느 쪽이든 같고, 그 뒤에는 누적 방식과 달라진다
+    assert default.column("p1")[:150] == cumulative.column("p1")[:150]
+    assert default.column("p3")[150:] != cumulative.column("p3")[150:]
+
+
+def test_min_chi_uses_a_context_only_when_the_lead_is_large_enough():
+    def after(counts, **kw):
+        """문맥 L 뒤에 왼쪽/오른쪽이 counts번씩 나온 표를 만든 뒤, 문맥 L에서의 예측 단계."""
+        p = ContextPredictor(1, False, seed=1, **kw)
+        left, right = counts
+        seq = [0]
+        for _ in range(left):
+            seq += [0]                      # L 뒤에 L
+        for _ in range(right):
+            seq += [1, 0]                   # L 뒤에 R, 그리고 다시 L로
+        for c in seq:
+            p.predict()
+            p.update(c, 0)
+        assert p.context_counts()[0] == (left, right)
+        d, li = p.predict()
+        return p.level_name(li)
+
+    assert after((1, 0)) == "k1"                         # 지금 규칙: 한 번이라도 많으면 쓴다
+    assert after((3, 1), min_chi=1) == "k1"              # 차이 2, 횟수 4 → 4 ≥ 4
+    assert after((6, 3), min_chi=1) == "k1"              # 차이 3, 횟수 9 → 9 ≥ 9
+    assert after((5, 3), min_chi=1) != "k1"              # 차이 2, 횟수 8 → 4 < 8: 더 짧은 문맥으로
+    assert after((3, 1), min_chi=2) != "k1"              # 4 < 8
+    assert after((2, 1), min_margin=2) != "k1"           # 차이 1 < 2
+    assert after((3, 1), min_margin=2) == "k1"
+    assert after((3, 1), min_margin=2, min_chi=1) == "k1"
+    assert after((4, 2), min_margin=2, min_chi=1) != "k1"   # 차이는 2지만 4 < 6
+
+
+def test_default_rule_is_unchanged_by_the_new_option():
+    rnd = random.Random(21)
+    shots = [rnd.getrandbits(1) for _ in range(300)]
+    goals = [rnd.getrandbits(1) for _ in range(300)]
+    assert online_hits(shots, goals, 3, True, seed=4) == online_hits(shots, goals, 3, True, seed=4, min_margin=1, min_chi=0)
+    assert online_hits(shots, goals, 3, True, seed=4) != online_hits(shots, goals, 3, True, seed=4, min_chi=1)
+
+
+# ---------- 허점 점검용 가짜 키커 ----------
+
+def test_pattern_kicker_phase_and_slip():
+    from pk.kickers import PatternKicker
+
+    def kick(k, n):
+        out = []
+        for _ in range(n):
+            s = k.choose()
+            k.observe(s, 0)
+            out.append("LR"[s])
+        return "".join(out)
+
+    assert kick(PatternKicker(1, "LLRR"), 8) == "LLRRLLRR"
+    assert kick(PatternKicker(1, "LLRR", phase=1), 8) == "LRRLLRRL"
+    slipped = kick(PatternKicker(3, "LLRR", slip=0.2), 400)
+    assert slipped != "LLRR" * 100
+    assert 0.4 < slipped.count("L") / 400 < 0.6           # 박자를 놓쳐도 좌우 비율은 그대로
+
+
+def test_win_shift_kicker_kicks_where_the_keeper_just_dived():
+    from pk.kickers import WinShiftKicker
+    s = simulate_session(WinShiftKicker(2), "KQ7M2XPA")
+    shots, keepers = s.column("shot"), s.column("keeper")
+    assert all(shots[i] == keepers[i - 1] for i in range(1, len(shots)))
+
+
+def test_mode_flip_kicker_flips_when_told():
+    from pk.kickers import ModeFlipKicker
+    k = ModeFlipKicker(5, p=1.0, flip_at=(10,))
+    shots = []
+    for _ in range(20):
+        s = k.choose()
+        k.observe(s, 1)
+        shots.append(s)
+    assert all(shots[i] != shots[i - 1] for i in range(1, 10))    # 10판까지는 번갈아
+    assert all(shots[i] == shots[i - 1] for i in range(10, 20))   # 그 뒤로는 같은 쪽
+    k = ModeFlipKicker(5, p=1.0, look=4, saves=3)
+    for _ in range(4):
+        k.observe(k.choose(), 0)                                  # 네 판 내리 막힘
+    assert k.flips == 1 and not k.alternating
+
+
+def test_oracle_kicker_shows_a_deterministic_keeper_can_be_beaten():
+    from pk.kickers import OracleKicker
+    s = simulate_session(OracleKicker(1), "KQ7M2XPA")
+    assert sum(s.column("goal", 2)) / 150 > 0.7                   # P1 골키퍼 상대
+    assert sum(s.column("goal", 3)) / 150 > 0.9                   # P3 골키퍼 상대
+    assert sum(s.column("goal", 1)) == 75                         # 무관한 쿼터는 무엇을 해도 50%
+    assert check_integrity(s)["ok"]

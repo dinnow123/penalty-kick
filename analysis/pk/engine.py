@@ -21,6 +21,9 @@ TRIALS_PER_QUARTER = 150
 BLOCK_SIZE = 30
 PRACTICE_TRIALS = 5
 PRACTICE_SAVES = 2
+# 예측기가 세는 범위: 최근 150판(연습판 제외, 쿼터 경계를 넘어 이어짐). 사용자가 2026-12-05에 누적에서 바꿈.
+# 비교용으로 예전 방식(첫 판부터 누적)을 쓰려면 predictor_options에 {"window": None}을 준다.
+PREDICTOR_WINDOW = 150
 
 # (이름, k, 직전 결과 포함 여부) — 항상 뒤에서 도는 예측기 세 개
 PREDICTOR_SPECS = (("P1", 1, False), ("P2", 2, False), ("P3", 3, True))
@@ -81,7 +84,8 @@ class Engine:
         seed              세션 시드(참여자 ID에서 만든 32비트 정수)
         keeper_by_quarter 쿼터별 골키퍼를 바꿔 보는 시뮬레이션용(기본은 확정 설계)
         extra_predictors  (이름, k, 결과 포함, 옵션 dict) 목록. 대안 골키퍼 검토용
-        predictor_options {"P3": {"window": 150}}처럼 기본 예측기에 옵션을 주는 시뮬레이션용
+        predictor_options {"P1": {"window": None}}처럼 기본 예측기의 옵션을 바꿔 보는 시뮬레이션용.
+                          주지 않은 옵션은 기본값(최근 150판만 세기)을 따른다.
         """
         self.seed = seed & 0xFFFFFFFF
         self.n = n_per_quarter
@@ -94,7 +98,8 @@ class Engine:
         self.predictors = []
         self.names = []
         for i, (name, k, wo) in enumerate(PREDICTOR_SPECS):
-            opts = predictor_options.get(name, {})
+            opts = {"window": PREDICTOR_WINDOW}
+            opts.update(predictor_options.get(name) or {})
             self.predictors.append(ContextPredictor(k, wo, sub_seed(self.seed, STREAM_P1 + i), name=name, **opts))
             self.names.append(name)
         for i, (name, k, wo, opts) in enumerate(extra_predictors):

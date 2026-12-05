@@ -52,16 +52,26 @@ class AlternatingKicker(Kicker):
 
 
 class PatternKicker(Kicker):
-    """정해진 패턴을 반복한다. noise 확률로 그 판만 반대로 찬다."""
+    """정해진 패턴을 반복한다.
 
-    def __init__(self, seed=0, pattern="LLRR", noise=0.0):
+    noise  이 확률로 그 판만 반대로 찬다(박자는 그대로 이어짐)
+    slip   이 확률로 박자를 한 번 놓친다(같은 자리를 한 번 더 참. 그 뒤로 박자가 한 칸 밀림)
+    phase  패턴의 몇 번째 글자에서 시작할지
+    """
+
+    def __init__(self, seed=0, pattern="LLRR", noise=0.0, phase=0, slip=0.0):
         super().__init__(seed)
         self.pattern = [0 if ch == "L" else 1 for ch in pattern]
         self.noise = noise
-        self.label = "패턴 %s" % pattern + (" (잡음 %d%%)" % round(noise * 100) if noise else "")
+        self.slip = slip
+        self.phase = phase
+        self.label = "패턴 %s" % pattern + (" (잡음 %d%%)" % round(noise * 100) if noise else "") + (
+            " (박자 놓침 %d%%)" % round(slip * 100) if slip else "")
 
     def choose(self):
-        d = self.pattern[self.count % len(self.pattern)]
+        if self.slip and self.count and self.rnd.random() < self.slip:
+            self.phase -= 1
+        d = self.pattern[(self.count + self.phase) % len(self.pattern)]
         if self.noise and self.rnd.random() < self.noise:
             d = 1 - d
         return d
@@ -82,6 +92,91 @@ class WSLSKicker(Kicker):
         if self.rnd.random() >= self.p_follow:
             d = 1 - d
         return d
+
+
+class WinShiftKicker(Kicker):
+    """골을 넣으면 바꾸고 막히면 그대로 찬다. 골키퍼가 방금 몸을 날린 쪽으로 차는 것과 같다."""
+
+    def __init__(self, seed=0, p_follow=1.0):
+        super().__init__(seed)
+        self.p_follow = p_follow
+        self.label = "골 넣으면 바꾸고 막히면 그대로" + (" %d%%" % round(p_follow * 100) if p_follow < 1 else "")
+
+    def choose(self):
+        if self.prev is None:
+            return self._coin()
+        d = 1 - self.prev if self.prev_goal else self.prev
+        if self.rnd.random() >= self.p_follow:
+            d = 1 - d
+        return d
+
+
+class ModeFlipKicker(Kicker):
+    """'번갈아 차기'와 '이어 차기' 두 버릇을 오가는 키커(버릇 뒤집기).
+
+    p            지금 버릇을 따를 확률(번갈아 차는 버릇이면 직전과 반대로 찰 확률)
+    flip_at      이 판들을 마친 뒤에 버릇을 뒤집는다(예: [150] = 2쿼터 첫 판부터 반대 버릇)
+    every        정해진 판수마다 뒤집는다
+    look, saves  최근 look판 가운데 saves번 이상 막히면 뒤집는다('안 먹히면 반대로'). 뒤집은 뒤에는 look판을 다시 모은다.
+    """
+
+    def __init__(self, seed=0, p=0.7, start_alternating=True, flip_at=(), every=None, look=None, saves=None):
+        super().__init__(seed)
+        self.p = p
+        self.alternating = start_alternating
+        self.flip_at = set(flip_at)
+        self.every = every
+        self.look = look
+        self.saves = saves
+        self.recent = []
+        self.flips = 0
+        self.label = "버릇 뒤집기"
+
+    def choose(self):
+        if self.prev is None:
+            return self._coin()
+        follow = self.rnd.random() < self.p
+        change = follow if self.alternating else not follow
+        return 1 - self.prev if change else self.prev
+
+    def observe(self, shot, goal):
+        super().observe(shot, goal)
+        flip = self.count in self.flip_at or bool(self.every and self.count % self.every == 0)
+        if self.look:
+            self.recent.append(goal)
+            self.recent = self.recent[-self.look:]
+            if len(self.recent) == self.look and self.recent.count(0) >= self.saves:
+                flip = True
+        if flip:
+            self.alternating = not self.alternating
+            self.recent = []
+            self.flips += 1
+
+
+class OracleKicker(Kicker):
+    """골키퍼의 규칙과 표를 전부 아는 가상의 키커. 이론상 한계를 보려는 것이고 사람은 이렇게 찰 수 없다.
+
+    골키퍼로 쓰이는(또는 곧 쓰일) 예측기가 문맥에서 예측을 내놓으면 그 반대로 찬다.
+    예측기가 무작위로 찍는 판에는 가장 긴 문맥에서 지금까지 더 많이 찬 쪽을 차서, 횟수 차이를
+    '예측이 막 나오기 시작하는 선'으로 되돌려 놓는다(난수는 알 수 없다고 본다).
+    """
+
+    def __init__(self, seed=0):
+        super().__init__(seed)
+        self.label = "규칙을 다 아는 가상 키커"
+
+    def choose_with_engine(self, engine, plan):
+        target = 0 if plan["q"] <= 2 else 2          # 1·2쿼터에는 P1, 3·4쿼터에는 P3을 상대한다
+        direction, level = plan["preds"][target]
+        if level != "rand":
+            return 1 - direction
+        for counts in engine.predictors[target].context_counts():
+            if counts and counts[0] != counts[1]:
+                return 0 if counts[0] > counts[1] else 1
+        return self._coin()
+
+    def choose(self):
+        raise RuntimeError("OracleKicker는 choose_with_engine(engine, plan)으로 부른다")
 
 
 class LearningKicker(Kicker):

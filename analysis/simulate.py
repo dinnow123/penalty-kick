@@ -18,6 +18,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from pk.engine import PREDICTOR_WINDOW                                # noqa: E402
 from pk.kickers import KICKER_KINDS, make_kicker                      # noqa: E402
 from pk.metrics import (alternation_rate, binom_pmf, critical_count, online_hits,   # noqa: E402
                         power_one_sample, power_two_sample, rate)
@@ -37,7 +38,8 @@ EXPECTED = {
     "learner": "쿼터에 따라 변함",
     "switcher": "쿼터에 따라 변함",
 }
-WINDOW_VARIANT = {"P1": {"window": 150}, "P2": {"window": 150}, "P3": {"window": 150}}
+# 비교용: 예전 설계(첫 판부터 누적). 지금 설계는 최근 150판만 센다.
+CUMULATIVE = {"P1": {"window": None}, "P2": {"window": None}, "P3": {"window": None}}
 
 
 def pct(x):
@@ -56,8 +58,8 @@ def run_many(kind, n_sessions, predictor_options=None, keep_first=False):
         if first is None:
             first = s
         shots, goals = s.column("shot"), s.column("goal")
-        k4 = online_hits(shots, goals, 4, False, sub_seed(s.seed, STREAM_EXTRA))
-        k5 = online_hits(shots, goals, 5, False, sub_seed(s.seed, STREAM_EXTRA + 1))
+        k4 = online_hits(shots, goals, 4, False, sub_seed(s.seed, STREAM_EXTRA), window=PREDICTOR_WINDOW)
+        k5 = online_hits(shots, goals, 5, False, sub_seed(s.seed, STREAM_EXTRA + 1), window=PREDICTOR_WINDOW)
         for q in (1, 2, 3, 4):
             sl = slice((q - 1) * 150, q * 150)
             rows = s.trials[sl]
@@ -114,7 +116,8 @@ def main():
     os.makedirs(args.out, exist_ok=True)
 
     lines = ["# 가짜 키커 검증 결과\n",
-             "키커마다 %d세션(각 600판)을 돌린 평균이다. K4, K5는 분석에만 쓰는 더 긴 예측기(k=4, 5).\n" % args.sessions]
+             "키커마다 %d세션(각 600판)을 돌린 평균이다. 예측기는 모두 최근 %d판만 센다. "
+             "K4, K5는 분석에만 쓰는 더 긴 예측기(k=4, 5).\n" % (args.sessions, PREDICTOR_WINDOW)]
     results = {}
     for kind in KICKER_KINDS:
         results[kind] = run_many(kind, args.sessions)
@@ -149,23 +152,25 @@ def main():
         band[m] = (vals[int(0.025 * len(vals))], vals[int(0.975 * len(vals)) - 1])
     section_discrimination(lines, band)
 
-    lines.append("## 표 3. 골키퍼가 버릇 변화를 따라가는 속도: 설계대로(첫 판부터 누적) 대 최근 150판만 세기\n")
+    lines.append("## 표 3. 골키퍼가 버릇 변화를 따라가는 속도: 지금 설계(최근 %d판만 세기) 대 예전 설계(첫 판부터 누적)\n"
+                 % PREDICTOR_WINDOW)
     lines.append("골키퍼가 읽는 쿼터의 선방률. 버릇이 있는 키커라면 선방률이 50%보다 높아야 '읽히는 슛은 막힌다'가 성립한다.\n")
-    lines.append("| 가짜 키커 | 2쿼터 선방률 (누적) | 2쿼터 (최근 150판) | 3쿼터 선방률 (누적) | 3쿼터 (최근 150판) |")
+    lines.append("| 가짜 키커 | 2쿼터 선방률 (최근 %d판) | 2쿼터 (누적) | 3쿼터 선방률 (최근 %d판) | 3쿼터 (누적) |"
+                 % (PREDICTOR_WINDOW, PREDICTOR_WINDOW))
     lines.append("|---|---|---|---|---|")
     variant = {}
     for kind in ("alt60", "alt70", "pattern_noisy", "wsls80", "learner", "switcher", "random"):
-        variant[kind] = run_many(kind, args.sessions, predictor_options=WINDOW_VARIANT)
+        variant[kind] = run_many(kind, args.sessions, predictor_options=CUMULATIVE)
         a, b = results[kind]["mean"], variant[kind]["mean"]
         lines.append("| %s | %s | %s | %s | %s |" % (results[kind]["first"].label, pct(1 - a[2]["goal"]), pct(1 - b[2]["goal"]),
                                                   pct(1 - a[3]["goal"]), pct(1 - b[3]["goal"])))
-        print("돌림(최근 150판):", kind, flush=True)
+        print("돌림(누적):", kind, flush=True)
     lines.append("")
     lines.append("버릇이 바뀌는 키커(300판째부터 '번갈아 차기 70%' → '이어 차기 70%')의 30판 블록별 P3 적중률, 11~20블록:\n")
     lines.append("| | " + " | ".join("블록 %d" % b for b in range(11, 21)) + " |")
     lines.append("|---|" + "---|" * 10)
-    lines.append("| 누적 | " + " | ".join(pct(v) for v in results["switcher"]["blocks"]["p3"][10:]) + " |")
-    lines.append("| 최근 150판 | " + " | ".join(pct(v) for v in variant["switcher"]["blocks"]["p3"][10:]) + " |\n")
+    lines.append("| 최근 %d판 | " % PREDICTOR_WINDOW + " | ".join(pct(v) for v in results["switcher"]["blocks"]["p3"][10:]) + " |")
+    lines.append("| 누적 | " + " | ".join(pct(v) for v in variant["switcher"]["blocks"]["p3"][10:]) + " |\n")
 
     report_path = os.path.join(args.out, "simulation_report.md")
     with open(report_path, "w", encoding="utf-8") as f:
