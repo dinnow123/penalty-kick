@@ -1,6 +1,7 @@
 """게임 화면(docs/)을 실제 브라우저로 돌려 보고, 거기서 나온 기록을 Python 기준 구현과 대조한다.
 
 브라우저 검사는 tests/check_game.js가 한다(Node와 Playwright가 없으면 건너뛴다).
+기록 올리기는 가짜 저장 주소(tests/fake_sheets.js)로 돌리고, 가짜 시트에서 내려받은 CSV를 분석 코드로 읽어 본다.
 """
 
 import json
@@ -12,13 +13,16 @@ import subprocess
 import pytest
 
 from pk.codec import code_length, decode_code
+from pk.dataset import load_dataset
 from pk.engine import N_QUARTERS
-from pk.records import Session, check_integrity
+from pk.records import Session, check_integrity, read_sessions_csv, read_trials_csv
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOCS = os.path.normpath(os.path.join(HERE, "..", "docs"))
 GAME_FILES = [".nojekyll", "css/style.css", "index.html", "js/app.js", "js/config.js", "js/core.js",
-              "js/stage.js", "js/store.js"]
+              "js/stage.js", "js/store.js", "js/sync.js"]
+# 설정 파일의 저장 주소: 비어 있거나, 기록을 받는 주소 하나
+ENDPOINT = re.compile(r"endpoint: '(https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec)?'")
 
 
 def read(name):
@@ -42,12 +46,18 @@ def test_docs_holds_only_game_files():
 
 
 def test_docs_calls_nothing_outside():
-    """게임 폴더는 그 폴더만으로 돌아가야 한다: 바깥 주소나 다른 폴더의 파일을 부르지 않는다."""
+    """게임 폴더는 그 폴더만으로 돌아가야 한다: 바깥 주소나 다른 폴더의 파일을 부르지 않는다.
+
+    하나만 예외다: 설정 파일에 적는 저장 주소(기록을 올리는 곳).
+    """
+    assert len(ENDPOINT.findall(read("js/config.js"))) == 1 and read("js/config.js").count("endpoint") == 1
     for name in GAME_FILES[1:]:
         text = read(name)
+        if name == "js/config.js":
+            text = ENDPOINT.sub("endpoint: ''", text)
         assert not re.search(r"https?:|//[a-z]|\.\./|@import|url\(", text), name
     assert sorted(ref.split("?")[0] for ref in file_refs()) == [
-        "css/style.css", "js/app.js", "js/config.js", "js/core.js", "js/stage.js", "js/store.js"]
+        "css/style.css", "js/app.js", "js/config.js", "js/core.js", "js/stage.js", "js/store.js", "js/sync.js"]
 
 
 def test_docs_file_versions_match():
@@ -89,7 +99,7 @@ def test_game_screens_pass(game):
     done, data = game
     assert done.returncode == 0, done.stdout + done.stderr
     assert "모두 통과" in done.stdout
-    assert data["checks"] >= 150 and not data["failed"] and not data["crashed"]
+    assert data["checks"] >= 240 and not data["failed"] and not data["crashed"]
     # 터치부터 다음 판 준비까지 0.9초 안쪽
     assert 700 <= data["timing"]["cycleMedian"] < 900
 
@@ -107,7 +117,8 @@ def test_game_rows_match_python_engine(game):
         assert result["n_checked"] == len(run["rows"])
         assert all(row["goal"] == (0 if row["keeper"] == row["shot"] else 1) for row in run["rows"])
         names.add(run["name"])
-    assert {"tap", "resume", "full", "alt", "llrr", "wsls", "left", "q3", "nostorage"} <= names
+    assert {"tap", "resume", "full", "alt", "llrr", "wsls", "left", "q3", "nostorage",
+            "sync", "sync-outage", "sync-flaky", "sync-keep", "sync-resume", "sync-xhr", "sync-beacon"} <= names
     full = [run for run in data["runs"] if run["name"] == "full"][0]
     assert len(full["rows"]) == 600 and session_is_complete(full)
 
@@ -128,7 +139,7 @@ def test_game_codes_decode(game):
         seen += 1
         assert info["pid"] == run["pid"] and info["completed"] and info["dev"]
         assert (info["n_quarters"], info["n_per_quarter"]) == (N_QUARTERS, run["n"])
-        if run["name"] == "decline":
+        if run["name"] == "decline" or run.get("declined"):
             assert not info["has_data"] and not info["reconsent"] and info["shots"] is None
             assert not info["changed"] and info["read"] == 0
             assert len(run["code"]) == code_length(N_QUARTERS, run["n"], has_data=False) == 21
@@ -139,4 +150,93 @@ def test_game_codes_decode(game):
         assert info["keepers"] == [row["keeper"] for row in run["rows"]]
         assert info["changed"] == (answers["changed"] == "예") and info["read"] == answers["read"]
         assert len(run["code"]) == code_length(N_QUARTERS, run["n"])
-    assert seen >= 8
+    assert seen >= 17
+
+
+# ---------- 가짜 시트에 올라간 기록을 분석 코드로 읽어 보기 ----------
+
+TIMING = ("decided_ms", "shown_ms", "touch_ms", "rt_ms", "away")
+ENGINE = ("q", "t", "trial", "shot", "keeper", "goal", "p1", "p1_hit", "p1_lvl", "p2", "p2_hit", "p2_lvl",
+          "p3", "p3_hit", "p3_lvl", "gk_mode", "gk_plan", "gk_lvl")
+
+
+def write_sheets(folder, sheet, runs):
+    """가짜 시트의 CSV와, 그 시트에 올린 사람들의 결과 코드를 파일로 적는다."""
+    paths = {}
+    for key in ("trials", "sessions"):
+        paths[key] = folder / (sheet["name"] + "_" + key + ".csv")
+        paths[key].write_text(sheet[key], encoding="utf-8", newline="")
+    paths["codes"] = folder / (sheet["name"] + "_codes.txt")
+    paths["codes"].write_text("\n".join(run["code"] for run in runs) + "\n", encoding="utf-8")
+    return paths
+
+
+def runs_of(data, sheet):
+    """그 시트에 기록을 올린 진행들."""
+    pids = set(read_sessions_csv_text(sheet["sessions"]))
+    return [run for run in data["runs"] if run["name"].startswith("sync") and run["pid"] in pids]
+
+
+def read_sessions_csv_text(text):
+    import csv
+    import io
+    return [row["pid"] for row in csv.DictReader(io.StringIO(text)) if row.get("pid")]
+
+
+def test_game_sheets_match_page(game, tmp_path):
+    """시트에 올라간 판 기록이 화면에서 나온 기록과 칸마다 같고, 엔진으로 다시 계산한 것과도 같다."""
+    _, data = game
+    assert {s["name"] for s in data["sheets"]} == {
+        "sync", "sync-outage", "sync-flaky", "sync-decline", "sync-resume", "sync-xhr", "sync-beacon"}
+    for sheet in data["sheets"]:
+        runs = runs_of(data, sheet)
+        paths = write_sheets(tmp_path, sheet, runs)
+        by_pid = {s.pid: s for s in read_trials_csv(paths["trials"])}
+        metas = read_sessions_csv(paths["sessions"])
+        kept = [run for run in runs if not run.get("declined")]
+        assert kept and set(by_pid) == {run["pid"] for run in kept}, sheet["name"]      # 뺀 사람의 판 기록은 시트에 없다
+        for run in kept:
+            session = by_pid[run["pid"]]
+            session.n_per_quarter = int(metas[run["pid"]]["n_per_quarter"])
+            assert session.dev and session.complete and len(session.trials) == len(run["rows"]) == 4 * run["n"]
+            for got, row in zip(session.trials, run["rows"]):
+                assert {k: got[k] for k in ENGINE + TIMING} == {k: row[k] for k in ENGINE + TIMING}, (sheet["name"], row["trial"])
+            assert check_integrity(session)["ok"]
+            meta = metas[run["pid"]]
+            answers = run["session"]["answers"]
+            assert (meta["completed"], meta["reconsent"], meta["code"]) == ("1", "1", run["code"])
+            assert (meta["q_how"], meta["q_changed"], int(meta["q_read"])) == (answers["how"], answers["changed"], answers["read"])
+            assert meta.get("q_changed_detail", "") == answers["detail"]
+            assert [int(meta["goals_q%d" % q]) for q in (1, 2, 3, 4)] == run["session"]["goals"]
+            assert meta["started_at"] < meta["ended_at"] and meta["ua"] == run["session"]["info"]["ua"]
+        for run in runs:
+            if run.get("declined"):                                                      # 뺀 사람: 표시만 남는다
+                meta = metas[run["pid"]]
+                assert (meta["completed"], meta["reconsent"], meta["code"]) == ("1", "0", run["code"])
+                assert not any(meta.get(k) for k in ("q_how", "q_changed", "q_read", "ua", "platform", "goals_q1"))
+
+
+def test_game_sheets_load_as_dataset(game, tmp_path):
+    """시트 CSV와 결과 코드를 함께 넣으면 분석용 자료가 만들어지고, 둘이 서로 맞는다. 뺀 사람은 어떤 옵션으로도 빠진다."""
+    _, data = game
+    for sheet in data["sheets"]:
+        runs = runs_of(data, sheet)
+        paths = write_sheets(tmp_path, sheet, runs)
+        for use_codes in (True, False):
+            loaded = load_dataset(trials=[paths["trials"]], sessions=[paths["sessions"]],
+                                  codes=[paths["codes"]] if use_codes else [], include_dev=True, include_incomplete=True)
+            assert not loaded.problems
+            log = {e["pid"]: e for e in loaded.log}
+            assert set(log) == {run["pid"] for run in runs}
+            for run in runs:
+                entry = log[run["pid"]]
+                if run.get("declined"):
+                    assert not entry["included"] and "동의하지 않음" in entry["reason"] and not entry["in_sheet"]
+                    continue
+                assert entry["included"] and entry["source"] == "csv" and entry["complete"] and entry["dev"]
+                assert entry["n_trials"] == 4 * run["n"] and entry["cross_mismatch"] == ([] if use_codes else None)
+                session = [s for s in loaded.sessions if s.pid == run["pid"]][0]
+                assert session.meta["q_how"] == run["session"]["answers"]["how"]
+                assert [r["shot"] for r in session.trials] == [r["shot"] for r in run["rows"]]
+        # 개발용 기록은 따로 말하지 않으면 분석에 들어가지 않는다
+        assert not load_dataset(trials=[paths["trials"]], sessions=[paths["sessions"]], codes=[paths["codes"]]).sessions

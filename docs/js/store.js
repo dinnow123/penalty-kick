@@ -143,6 +143,19 @@
     clearAll: function () {
       Store.clearTrials();
       erase('session');
+    },
+
+    // 그 밖에 적어 둘 것(아직 올리지 못한 기록의 목록 등)
+    readText: function (name) {
+      return read(name);
+    },
+
+    writeText: function (name, text) {
+      return write(name, text);
+    },
+
+    eraseText: function (name) {
+      erase(name);
     }
   };
 

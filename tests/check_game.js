@@ -4,7 +4,9 @@
 
    - 폰 화면 크기로 열고 손가락 터치로 진행한다(일부는 자동 진행 옵션 사용).
    - 화면 흐름, 이어 하기, 멈춤, 가로 화면, 재동의 거절, 결과 코드, 개발용 옵션을 확인한다.
-   - --out 을 주면 진행하면서 모은 판 기록과 결과 코드를 적어 둔다(Python 쪽에서 다시 계산해 대조).
+   - 기록 올리기는 가짜 저장 주소(tests/fake_sheets.js: 서버 코드를 가짜 시트 위에서 돌림)로 확인한다:
+     정상, 연결 끊김, 답이 안 옴, 이어 하기, 기록 빼기.
+   - --out 을 주면 진행하면서 모은 판 기록과 결과 코드, 가짜 시트의 CSV를 적어 둔다(Python 쪽에서 다시 계산해 대조).
    끝나는 값: 0 = 모두 통과, 1 = 실패 있음, 2 = playwright가 없어 실행하지 못함 */
 
 'use strict';
@@ -21,7 +23,11 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
+const { loadServer, startEndpoint } = require('./fake_sheets.js');
+
 const ROOT = path.join(__dirname, '..', 'docs');
+const CONFIG_TEXT = fs.readFileSync(path.join(ROOT, 'js', 'config.js'), 'utf8');
+const VERSION = /version: '([^']+)'/.exec(CONFIG_TEXT)[1];
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8'
@@ -37,13 +43,15 @@ const only = args.indexOf('--only') >= 0 ? args[args.indexOf('--only') + 1] : ''
 
 const results = [];
 const runs = [];
+const sheets = [];     // 가짜 시트에서 내려받은 CSV(Python 쪽에서 읽어 본다)
 const timing = {};
 
 function check(scenario, name, ok, detail) {
   results.push({ scenario: scenario, name: name, ok: !!ok, detail: detail === undefined ? '' : String(detail) });
 }
 
-function serve() {
+// docs/ 를 그대로 내보낸다. address를 주면 설정 파일의 저장 주소만 그 주소로 바꿔서 내보낸다.
+function serve(address) {
   return new Promise(function (resolve) {
     const server = http.createServer(function (req, res) {
       let p = decodeURIComponent(req.url.split('?')[0]);
@@ -55,6 +63,12 @@ function serve() {
         return;
       }
       res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+      if (address && p === '/js/config.js') {
+        const text = CONFIG_TEXT.replace(/endpoint: '[^']*'/, "endpoint: '" + address + "'");
+        if (text.indexOf(address) < 0) throw new Error('설정 파일에서 endpoint 자리를 찾지 못함');
+        res.end(text);
+        return;
+      }
       res.end(fs.readFileSync(file));
     });
     server.listen(0, '127.0.0.1', function () {
@@ -73,11 +87,14 @@ async function open(env, query, options) {
   if (options.init) await context.addInitScript(options.init);
   const page = options.page || await context.newPage();
   if (!options.page) {
+    const allowed = [env.base].concat(env.point ? env.point.origins : []);
     page._errors = [];
     page._outside = [];
     page.on('pageerror', function (e) { page._errors.push('오류: ' + e.message); });
     page.on('console', function (m) { if (m.type() === 'error') page._errors.push('콘솔: ' + m.text()); });
-    page.on('request', function (r) { if (r.url().indexOf(env.base) !== 0) page._outside.push(r.url()); });
+    page.on('request', function (r) {
+      if (!allowed.some(function (a) { return r.url().indexOf(a) === 0; })) page._outside.push(r.url());
+    });
   }
   await page.goto(env.base + '/' + query);
   return { context: context, page: page };
@@ -157,8 +174,12 @@ function record(name, st, code) {
   });
 }
 
-function noErrors(scenario, page) {
-  check(scenario, '페이지 오류가 없다', page._errors.length === 0, page._errors.join(' / '));
+// lossy: 저장 주소를 일부러 고장 낸 검사에서는 브라우저가 남기는 "연결 실패" 알림을 오류로 치지 않는다
+function noErrors(scenario, page, lossy) {
+  const errors = page._errors.filter(function (e) {
+    return !(lossy && /^콘솔: (Failed to load resource|Access to (fetch|XMLHttpRequest) at)/.test(e));
+  });
+  check(scenario, '페이지 오류가 없다', errors.length === 0, errors.join(' / '));
   check(scenario, '바깥 주소로 나가는 요청이 없다', page._outside.length === 0, page._outside.join(' '));
 }
 
@@ -625,6 +646,429 @@ async function autoFlows(env) {
     st.rows[0].q === 3 && st.rows[15].q === 4 && st.session.code === '', st.session.code);
 }
 
+// ---------- 기록 올리기 ----------
+
+/* 가짜 저장 주소와, 그 주소를 설정에 넣어 내보내는 게임 서버를 띄운다.
+   (브라우저 검사 도구의 요청 가로채기를 쓰면 창을 닫아도 끝까지 보내는 방식의 요청이 멈춰 버려서, 서버 쪽에서 바꿔 내보낸다.) */
+async function syncSite(env) {
+  const server = loadServer();
+  const point = await startEndpoint(server);
+  const site = await serve(point.address);
+  return {
+    base: 'http://127.0.0.1:' + site.address().port, browser: env.browser, point: point, book: server.book,
+    close: function () {
+      site.close();
+      point.close();
+    }
+  };
+}
+
+function syncState(page) {
+  return page.evaluate(function () { return window.__pk().sync; });
+}
+
+async function waitSynced(page) {
+  await page.waitForFunction(function () {
+    const s = window.__pk().sync;
+    return s.pending === 0 && !s.busy;
+  }, null, { timeout: 30000 });
+}
+
+// 연달아 실패해서 다시 보내기를 쉬게 될 때까지 기다린다
+async function waitGaveUp(page, point) {
+  await page.waitForFunction(function () { return window.__pk().sync.failed >= 31; }, null, { timeout: 30000 });
+  let seen = -1;
+  while (seen !== point.count) {
+    seen = point.count;
+    await page.waitForTimeout(250);
+  }
+}
+
+function setHidden(page, hidden) {
+  return page.evaluate(function (value) {
+    Object.defineProperty(document, 'hidden', { value: value, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
+
+function goOnline(page) {
+  return page.evaluate(function () { window.dispatchEvent(new Event('online')); });
+}
+
+async function waitUploads(page, book, count) {
+  for (let i = 0; i < 200 && book.records('uploads').length < count; i++) await page.waitForTimeout(50);
+}
+
+function same(a, b) {
+  return String(a) === String(b);
+}
+
+// 시트의 판 기록이 화면에서 나온 판 기록과 같은가(밀렸다가 올라가면 쿼터 순서가 바뀌어 있을 수 있으므로 판 번호 순으로 본다)
+function sheetMatches(book, st) {
+  const got = book.records('trials').filter(function (r) { return r.pid === st.session.pid; })
+    .sort(function (a, b) { return Number(a.trial) - Number(b.trial); });
+  return got.length === st.rows.length && got.every(function (r, i) {
+    const row = st.rows[i];
+    return same(r.trial, row.trial) && same(r.q, row.q) && same(r.t, row.t) && r.shot === 'LR'.charAt(row.shot) &&
+      r.keeper === 'LR'.charAt(row.keeper) && same(r.goal, row.goal) && r.p1 === 'LR'.charAt(row.p1) && r.p3_lvl === row.p3_lvl &&
+      r.gk_mode === row.gk_mode && r.gk_lvl === row.gk_lvl && same(r.shown_ms, row.shown_ms) && same(r.rt_ms, row.rt_ms) &&
+      same(r.away, row.away) && same(r.dev, 1);
+  });
+}
+
+function keep(name, book) {
+  sheets.push({ name: name, trials: book.csv('trials'), sessions: book.csv('sessions') });
+}
+
+async function syncNormal(env) {
+  const S = '올리기: 정상';
+  const site = await syncSite(env);
+  const point = site.point;
+  const book = site.book;
+  const { context, page } = await open(site, '?auto=1&speed=0&n=30&reset=1');
+  await page.waitForSelector('#screen-result:not([hidden])', { timeout: 60000 });
+  await waitSynced(page);
+  const st = await state(page);
+  const uploads = book.records('uploads');
+  check(S, '쿼터가 끝날 때마다 한 번, 다 끝나고 한 번 올린다',
+    uploads.map(function (u) { return u.kind + u.q; }).join(' ') === 'quarter1 quarter2 quarter3 quarter4 finish' &&
+    uploads.slice(0, 4).every(function (u) { return same(u.added, 30) && same(u.duplicate, 0); }),
+    uploads.map(function (u) { return u.kind + u.q + ':' + u.added; }).join(' '));
+  check(S, '시트의 판 기록 120줄이 화면의 기록과 같다', sheetMatches(book, st), book.records('trials').length);
+  const row = book.records('sessions')[0] || {};
+  check(S, '세션 기록 한 줄: 끝남, 재동의, 답변, 결과 코드, 쿼터별 골 수',
+    book.records('sessions').length === 1 && row.pid === st.session.pid && same(row.completed, 1) && same(row.reconsent, 1) &&
+    row.q_how === '(자동 진행)' && row.q_changed === '아니오' && row.q_changed_detail === '' && same(row.q_read, 4) &&
+    row.code === st.session.code && row.code.length > 21 &&
+    [1, 2, 3, 4].every(function (q) { return same(row['goals_q' + q], st.goals[q - 1]); }), JSON.stringify(row));
+  check(S, '세션 기록: 판수, 개발용 표시, 기기 정보, 시각',
+    same(row.n_per_quarter, 30) && same(row.dev, 1) && row.version === VERSION && String(row.ua).indexOf('iPhone') >= 0 &&
+    same(row.screen_w, 390) && same(row.storage, 1) && same(row.resumed, 0) && same(row.seq, 5) &&
+    /^20\d\d-\d\d-\d\dT/.test(row.started_at) && String(row.ended_at) >= String(row.started_at), JSON.stringify(row));
+  check(S, '미리 묻는 요청 없이, 글 형식 text/plain으로, 쿠키 없이 보낸다', point.problems.length === 0 && point.posts().length === 5, point.problems.join(' / '));
+  check(S, '답은 넘겨받은 다른 주소에서 읽는다', point.requests.filter(function (r) { return r.at === 'echo' && r.method === 'GET'; }).length === 5);
+  check(S, '시트에 수식으로 읽힐 글이 들어가지 않았다', book.problems.length === 0, book.problems.join(' / '));
+  let sy = await syncState(page);
+  check(S, '5건을 모두 보냈고 남은 것이 없다', sy.on && sy.sent === 5 && sy.pending === 0 && sy.failed === 0 && sy.dropped === 0, JSON.stringify(sy));
+  check(S, '무엇을 넘겼는지 세션에 적어 둔다', JSON.stringify(st.session.up) === '{"q1":1,"q2":1,"q3":1,"q4":1,"end":1}', JSON.stringify(st.session.up));
+  check(S, '다 보내면 못 보낸 목록이 비워진다', await page.evaluate(function () { return localStorage.getItem('pk1dev.outbox'); }) === null);
+  check(S, '개발용 결과 화면에 올리기 상태가 보인다', (await page.textContent('#dev-sync')).indexOf('모두 올라감(5건)') >= 0, await page.textContent('#dev-sync'));
+  await open(site, '?auto=1&speed=0&n=30', { context: context, page: page });
+  await page.waitForSelector('#screen-result:not([hidden])');
+  await page.waitForTimeout(300);
+  sy = await syncState(page);
+  check(S, '끝낸 뒤 다시 열어도 또 올리지 않는다', book.records('uploads').length === 5 && sy.pending === 0 && sy.sent === 0, book.records('uploads').length);
+  record('sync', st, st.session.code);
+  keep('sync', book);
+  noErrors(S, page);
+  await context.close();
+  site.close();
+}
+
+async function syncOutage(env) {
+  const S = '올리기: 연결 끊김';
+  const site = await syncSite(env);
+  const point = site.point;
+  const book = site.book;
+  point.mode = 'down';
+  const { context, page } = await open(site, '?auto=1&speed=0&n=30&reset=1');
+  await page.waitForSelector('#screen-result:not([hidden])', { timeout: 60000 });
+  const st = await state(page);
+  check(S, '저장 주소가 죽어 있어도 끝까지 가고 결과 코드가 나온다', st.rows.length === 120 && st.session.code.length > 21 && st.session.completed === 1);
+  await waitGaveUp(page, point);
+  let sy = await syncState(page);
+  check(S, '못 보낸 5건이 남아 있다', sy.pending === 5 && sy.sent === 0 && sy.error !== '', JSON.stringify(sy));
+  check(S, '연달아 실패하면 다시 보내기를 쉰다', sy.failed === 31 && !sy.busy, sy.failed);
+  check(S, '시트에는 아무것도 없다', book.sheets.length === 0);
+  const boxed = await page.evaluate(function () { return JSON.parse(localStorage.getItem('pk1dev.outbox')); });
+  check(S, '못 보낸 것은 이 기기에 적어 둔다',
+    boxed.map(function (b) { return b.kind + (b.trials ? b.trials.q : ''); }).join(' ') === 'quarter1 quarter2 quarter3 quarter4 finish' &&
+    boxed[0].trials.rows.length === 30, boxed.length);
+  check(S, '개발용 결과 화면에 대기 중이라고 보인다', (await page.textContent('#dev-sync')).indexOf('5건 대기 중') >= 0, await page.textContent('#dev-sync'));
+
+  // 창을 닫았다가 다시 연 것처럼
+  await open(site, '?auto=1&speed=0&n=30', { context: context, page: page });
+  await page.waitForSelector('#screen-result:not([hidden])');
+  await waitGaveUp(page, point);
+  sy = await syncState(page);
+  check(S, '다시 열면 못 보낸 것을 또 보내 본다', sy.pending === 5 && sy.failed === 31 && book.sheets.length === 0, JSON.stringify(sy));
+  point.mode = 'ok';
+  await goOnline(page);
+  await waitSynced(page);
+  sy = await syncState(page);
+  const uploads = book.records('uploads');
+  check(S, '연결이 돌아오면 밀린 것이 모두 올라간다',
+    sy.sent === 5 && uploads.map(function (u) { return u.kind + u.q; }).sort().join(' ') === 'finish quarter1 quarter2 quarter3 quarter4',
+    uploads.map(function (u) { return u.kind + u.q; }).join(' '));
+  check(S, '시트의 판 기록이 화면의 기록과 같다', sheetMatches(book, st), book.records('trials').length);
+  const row = book.records('sessions')[0] || {};
+  check(S, '세션 기록이 끝난 상태로 남는다', same(row.completed, 1) && same(row.reconsent, 1) && row.code === st.session.code && same(row.seq, 5), JSON.stringify(row));
+  check(S, '다 보내면 못 보낸 목록이 비워진다', await page.evaluate(function () { return localStorage.getItem('pk1dev.outbox'); }) === null);
+  record('sync-outage', st, st.session.code);
+  keep('sync-outage', book);
+  noErrors(S, page, true);
+  await context.close();
+  site.close();
+}
+
+async function syncFlaky(env) {
+  const S = '올리기: 오락가락';
+  const site = await syncSite(env);
+  const point = site.point;
+  const book = site.book;
+  const tries = {};
+  // 요청마다 네 번은 서로 다르게 실패하고 다섯 번째에 된다. 네 번째는 처리는 됐는데 답이 안 가는 경우.
+  point.decide = function (body) {
+    const key = body ? body.kind + (body.trials ? body.trials.q : '') : '?';
+    tries[key] = (tries[key] || 0) + 1;
+    return ['http500', 'busy', 'html', 'lost', 'ok'][Math.min(tries[key], 5) - 1];
+  };
+  const { context, page } = await open(site, '?auto=wsls&speed=0&n=30&reset=1');
+  await page.waitForSelector('#screen-result:not([hidden])', { timeout: 60000 });
+  await waitSynced(page);
+  const st = await state(page);
+  const sy = await syncState(page);
+  // (답이 안 온 경우는 브라우저가 스스로 한 번 더 보내기도 해서, 실패로 세어지는 횟수는 15~20번이다)
+  check(S, '실패해도 다시 보내서 5건을 모두 올린다', sy.sent === 5 && sy.pending === 0 && sy.dropped === 0 && sy.failed >= 15, JSON.stringify(sy));
+  check(S, '네 가지 고장을 모두 겪었다', ['http500', 'busy', 'html', 'lost', 'ok'].every(function (m) { return point.posts(m).length >= 5; }),
+    ['http500', 'busy', 'html', 'lost', 'ok'].map(function (m) { return m + ':' + point.posts(m).length; }).join(' '));
+  const numbers = book.records('trials').map(function (r) { return Number(r.trial); }).sort(function (a, b) { return a - b; });
+  check(S, '같은 것이 두 번 가도 판 기록은 한 번씩만 들어간다',
+    numbers.length === 120 && numbers.every(function (n, i) { return n === i + 1; }) && sheetMatches(book, st), numbers.length);
+  const uploads = book.records('uploads');
+  const total = function (key) { return uploads.reduce(function (a, u) { return a + Number(u[key] || 0); }, 0); };
+  check(S, '두 번째로 온 판 기록은 중복으로 걸러진다', total('added') === 120 && total('duplicate') >= 120, total('added') + ' ' + total('duplicate'));
+  const row = book.records('sessions')[0] || {};
+  check(S, '세션 기록은 한 줄이고 끝난 상태다', book.records('sessions').length === 1 && same(row.completed, 1) && row.code === st.session.code, JSON.stringify(row));
+  check(S, '미리 묻는 요청이 없다', point.problems.length === 0, point.problems.join(' / '));
+  record('sync-flaky', st, st.session.code);
+  keep('sync-flaky', book);
+  noErrors(S, page, true);
+  await context.close();
+  site.close();
+}
+
+async function syncDecline(env) {
+  const S = '올리기: 기록 빼기';
+  const site = await syncSite(env);
+  const point = site.point;
+  const book = site.book;
+  const of = function (name, pid) { return book.records(name).filter(function (r) { return r.pid === pid; }); };
+
+  // 첫 사람: 기록을 써도 좋다고 함
+  let opened = await open(site, '?auto=1&speed=0&n=30&reset=1');
+  await opened.page.waitForSelector('#screen-result:not([hidden])', { timeout: 60000 });
+  await waitSynced(opened.page);
+  const first = await state(opened.page);
+  record('sync-keep', first, first.session.code);
+  noErrors(S, opened.page);
+  await opened.context.close();
+
+  // 둘째 사람: 다 올라간 뒤에 기록을 빼 달라고 함
+  opened = await open(site, '?auto=alt&speed=0&n=30&decline=1&reset=1');
+  await opened.page.waitForSelector('#screen-result:not([hidden])', { timeout: 60000 });
+  await waitSynced(opened.page);
+  let st = await state(opened.page);
+  const second = st.session.pid;
+  let mine = of('uploads', second);
+  check(S, '빼 달라고 하면 올라간 판 기록을 지워 달라고 한다',
+    mine.map(function (u) { return u.kind + u.q; }).join(' ') === 'quarter1 quarter2 quarter3 quarter4 withdraw' &&
+    String(mine[4].note).indexOf('120줄') >= 0, mine.map(function (u) { return u.kind + u.q; }).join(' '));
+  check(S, '시트에서 그 사람의 판 기록이 없어진다', of('trials', second).length === 0 && book.records('trials').length === 120);
+  check(S, '다른 사람의 판 기록은 그대로 있다', sheetMatches(book, first));
+  let row = of('sessions', second)[0] || {};
+  check(S, '세션 기록에는 끝까지 했고 빼 달라고 했다는 것만 남는다',
+    of('sessions', second).length === 1 && same(row.reconsent, 0) && same(row.completed, 1) && row.code === st.session.code &&
+    row.code.length === 21 && row.q_how === '' && row.q_changed === '' && row.q_read === '' && row.ua === '' && row.platform === '' &&
+    row.screen_w === '' && row.goals_q1 === '' && row.inapp === '', JSON.stringify(row));
+  let left = await opened.page.evaluate(function () {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
+    return keys.sort().join(' ');
+  });
+  check(S, '이 기기에도 판 기록과 못 보낸 목록이 남지 않는다', left === 'pk1dev.session', left);
+  runs.push({ name: 'sync-decline', pid: second, n: 30, startQ: 1, dev: 1, rows: [], code: st.session.code, session: st.session, declined: true });
+  noErrors(S, opened.page);
+  await opened.context.close();
+
+  // 셋째 사람: 저장 주소가 죽어 있는 동안 끝내고 빼 달라고 함
+  point.mode = 'down';
+  opened = await open(site, '?auto=llrr&speed=0&n=30&decline=1&reset=1');
+  await opened.page.waitForSelector('#screen-result:not([hidden])', { timeout: 60000 });
+  await waitGaveUp(opened.page, point);
+  st = await state(opened.page);
+  const third = st.session.pid;
+  const boxed = await opened.page.evaluate(function () { return JSON.parse(localStorage.getItem('pk1dev.outbox')); });
+  check(S, '못 보낸 판 기록은 이 기기에서 버리고, 지워 달라는 요청만 남긴다',
+    boxed.length === 1 && boxed[0].kind === 'withdraw' && boxed[0].trials === undefined && JSON.stringify(boxed).length < 400 &&
+    JSON.stringify(boxed).indexOf('Mozilla') < 0, JSON.stringify(boxed).slice(0, 200));
+  point.mode = 'ok';
+  await goOnline(opened.page);
+  await waitSynced(opened.page);
+  row = of('sessions', third)[0] || {};
+  check(S, '연결이 돌아오면 빼 달라는 표시가 올라간다',
+    of('trials', third).length === 0 && same(row.reconsent, 0) && same(row.completed, 1) && row.code.length === 21 && row.ua === '',
+    JSON.stringify(row));
+  check(S, '판 기록은 첫 사람 것만 남아 있다', book.records('trials').length === 120 && sheetMatches(book, first) && book.records('sessions').length === 3);
+  runs.push({ name: 'sync-decline', pid: third, n: 30, startQ: 1, dev: 1, rows: [], code: st.session.code, session: st.session, declined: true });
+  keep('sync-decline', book);
+  noErrors(S, opened.page, true);
+  await opened.context.close();
+  site.close();
+}
+
+async function syncResume(env) {
+  const S = '올리기: 이어 하기';
+  const site = await syncSite(env);
+  const point = site.point;
+  const book = site.book;
+  const { context, page } = await open(site, '?dev=1&n=4&reset=1');
+  const again = async function () {
+    await open(site, '?dev=1&n=4', { context: context, page: page });
+    page._box = null;
+    await press(page, '#btn-resume');
+  };
+  await page.tap('#btn-consent');
+  await practice(page);
+  await press(page, '#btn-start');
+  await playQuarter(page, [0, 1, 1, 0]);
+  await page.waitForSelector('#screen-rest:not([hidden])');
+  await waitUploads(page, book, 1);
+  check(S, '1쿼터가 끝나면 쉬는 화면에서 바로 올린다', book.records('uploads').length === 1 && book.records('trials').length === 4, book.records('uploads').length);
+  let row = book.records('sessions')[0] || {};
+  check(S, '진행 중의 세션 기록: 아직 끝나지 않음, 재동의는 빈칸',
+    same(row.completed, 0) && row.reconsent === '' && row.code === '' && row.q_how === '' && row.goals_q1 !== '' && row.goals_q2 === '' &&
+    row.ended_at === '', JSON.stringify(row));
+
+  // 쉬는 화면에서 새로고침
+  await again();
+  await page.waitForSelector('#screen-rest:not([hidden])');
+  await page.waitForTimeout(300);
+  check(S, '쉬는 화면에서 새로고침해도 같은 쿼터를 또 올리지 않는다', book.records('uploads').length === 1 && (await syncState(page)).pending === 0);
+
+  // 2쿼터 마지막 판을 차자마자(올리기 전에) 새로고침
+  await press(page, '#btn-continue');
+  await playQuarter(page, [1, 1, 0]);
+  await kick(page, 0);
+  let st = await state(page);
+  check(S, '마지막 판을 찬 직후에는 아직 올리지 않았다', st.rows.length === 8 && st.screen === 'play' && !st.session.up.q2, JSON.stringify(st.session.up));
+  await again();
+  await page.waitForSelector('#screen-rest:not([hidden])');
+  await waitUploads(page, book, 2);
+  check(S, '그때 끊겨도 다시 열면 그 쿼터를 올린다', book.records('uploads').length === 2 && book.records('trials').length === 8, book.records('trials').length);
+
+  // 3쿼터: 저장 주소가 죽어 있음
+  point.mode = 'down';
+  await press(page, '#btn-continue');
+  await playQuarter(page, [0, 0, 1, 0]);
+  await page.waitForSelector('#screen-rest:not([hidden])');
+  await page.waitForFunction(function () { return window.__pk().sync.failed >= 1; });
+  let sy = await syncState(page);
+  check(S, '올리지 못해도 게임은 그대로 진행된다', sy.pending === 1 && book.records('trials').length === 8 && await visibleScreens(page) === 'rest', JSON.stringify(sy));
+  await again();
+  await page.waitForSelector('#screen-rest:not([hidden])');
+  await page.waitForFunction(function () { return window.__pk().sync.failed >= 1; });
+  sy = await syncState(page);
+  check(S, '새로고침해도 못 보낸 것이 그대로 남아 있다(늘어나지 않음)', sy.pending === 1, JSON.stringify(sy));
+  await press(page, '#btn-continue');
+  await playQuarter(page, [1, 0]);
+  point.mode = 'ok';
+  await goOnline(page);
+  await waitSynced(page);
+  check(S, '연결이 돌아오면 경기 도중에도 밀린 쿼터가 올라간다', book.records('trials').length === 12 && (await state(page)).rows.length === 14, book.records('trials').length);
+  await playQuarter(page, [1, 1]);
+  await page.waitForSelector('#screen-rest:not([hidden])');
+  await press(page, '#btn-continue');
+  await answerQuestions(page, 0);
+  await press(page, '#btn-agree');
+  await page.waitForSelector('#screen-result:not([hidden])');
+  await waitSynced(page);
+  st = await state(page);
+  const uploads = book.records('uploads');
+  check(S, '끝까지 가면 쿼터 넷과 마지막 세션 기록이 모두 올라가 있다',
+    uploads.filter(function (u) { return same(u.added, 4); }).map(function (u) { return u.q; }).join('') === '1234' &&
+    uploads[uploads.length - 1].kind === 'finish' && sheetMatches(book, st), uploads.map(function (u) { return u.kind + u.q; }).join(' '));
+  row = book.records('sessions')[0] || {};
+  check(S, '세션 기록: 이어 한 횟수, 답변, 화면 이탈',
+    book.records('sessions').length === 1 && same(row.resumed, 3) && same(row.completed, 1) && same(row.reconsent, 1) &&
+    row.q_how.indexOf('번갈아') === 0 && row.q_changed === '예' && row.q_changed_detail.indexOf('2쿼터') === 0 && same(row.q_read, 5) &&
+    row.code === st.session.code && same(row.n_away, st.session.nAway), JSON.stringify(row));
+  check(S, '미리 묻는 요청이 없다', point.problems.length === 0, point.problems.join(' / '));
+  record('sync-resume', st, st.session.code);
+  keep('sync-resume', book);
+  noErrors(S, page, true);
+  await context.close();
+  site.close();
+}
+
+async function syncOther(env) {
+  // 예전 방식(XMLHttpRequest)으로 보내는 브라우저
+  let S = '올리기: 예전 브라우저';
+  let site = await syncSite(env);
+  let point = site.point;
+  let opened = await open(site, '?auto=1&speed=0&n=8&reset=1', {
+    init: function () { window.fetch = undefined; }
+  });
+  await opened.page.waitForSelector('#screen-result:not([hidden])', { timeout: 60000 });
+  await waitSynced(opened.page);
+  let st = await state(opened.page);
+  check(S, 'fetch가 없는 브라우저에서도 모두 올라간다',
+    await opened.page.evaluate(function () { return typeof window.fetch; }) === 'undefined' &&
+    (await syncState(opened.page)).sent === 5 && sheetMatches(site.book, st) && point.problems.length === 0, point.problems.join(' / '));
+  record('sync-xhr', st, st.session.code);
+  keep('sync-xhr', site.book);
+  noErrors(S, opened.page);
+  await opened.context.close();
+  site.close();
+
+  // 화면을 떠날 때 한 번 더 던져 보기
+  S = '올리기: 화면을 떠날 때';
+  site = await syncSite(env);
+  point = site.point;
+  point.mode = 'down';
+  opened = await open(site, '?auto=1&speed=0&n=8&reset=1');
+  const page = opened.page;
+  await page.waitForSelector('#screen-result:not([hidden])', { timeout: 60000 });
+  await waitGaveUp(page, point);
+  st = await state(page);
+  point.mode = 'ok';
+  await setHidden(page, true);
+  await waitUploads(page, site.book, 5);
+  let sy = await syncState(page);
+  check(S, '화면을 떠날 때 못 보낸 것을 한 번 더 던진다', sy.beacons === 5 && site.book.records('uploads').length === 5 && sheetMatches(site.book, st), JSON.stringify(sy));
+  let row = site.book.records('sessions')[0] || {};
+  check(S, '한꺼번에 가도 세션 기록은 끝난 상태로 남는다', same(row.completed, 1) && row.code === st.session.code && same(row.seq, 5), JSON.stringify(row));
+  check(S, '답을 받지 못했으니 목록에는 그대로 둔다', sy.pending === 5);
+  await setHidden(page, false);
+  await waitSynced(page);
+  sy = await syncState(page);
+  check(S, '돌아오면 다시 보내서 확인하고 목록을 비운다(중복은 걸러짐)',
+    sy.sent === 5 && sy.pending === 0 && site.book.records('trials').length === 32 && site.book.records('sessions').length === 1, JSON.stringify(sy));
+  await setHidden(page, true);
+  await page.waitForTimeout(200);
+  check(S, '남은 것이 없으면 떠날 때 아무것도 보내지 않는다', (await syncState(page)).beacons === 5 && site.book.records('uploads').length === 10,
+    site.book.records('uploads').length);
+  check(S, '미리 묻는 요청이 없다', point.problems.length === 0, point.problems.join(' / '));
+  record('sync-beacon', st, st.session.code);
+  keep('sync-beacon', site.book);
+  noErrors(S, page, true);
+  await opened.context.close();
+  site.close();
+
+  // 저장 주소가 비어 있을 때
+  S = '올리기: 주소 없음';
+  opened = await open(env, '?auto=1&speed=0&n=4&reset=1');
+  await opened.page.waitForSelector('#screen-result:not([hidden])', { timeout: 60000 });
+  st = await state(opened.page);
+  sy = await syncState(opened.page);
+  check(S, '저장 주소가 비어 있으면 아무것도 보내지도 쌓지도 않는다',
+    !sy.on && sy.pending === 0 && st.session.up === undefined &&
+    await opened.page.evaluate(function () { return localStorage.getItem('pk1dev.outbox'); }) === null, JSON.stringify(sy));
+  check(S, '개발용 결과 화면에 주소가 없다고 보인다', (await opened.page.textContent('#dev-sync')).indexOf('저장 주소 없음') === 0);
+  noErrors(S, opened.page);
+  await opened.context.close();
+}
+
 // ---------- 실제 주소(개발용 옵션 없이) ----------
 
 async function plainStart(env) {
@@ -718,7 +1162,9 @@ async function smallScreen(env) {
 
 const SCENARIOS = [
   ['tap', tapFlow], ['resume', resumeFlow], ['pause', pauseFlow], ['decline', declineFlow],
-  ['auto', autoFlows], ['plain', plainStart], ['nostorage', noStorage], ['small', smallScreen]
+  ['auto', autoFlows], ['plain', plainStart], ['nostorage', noStorage], ['small', smallScreen],
+  ['sync', syncNormal], ['sync-outage', syncOutage], ['sync-flaky', syncFlaky], ['sync-decline', syncDecline],
+  ['sync-resume', syncResume], ['sync-other', syncOther]
 ];
 
 (async function () {
@@ -742,7 +1188,11 @@ const SCENARIOS = [
   server.close();
 
   const failed = results.filter(function (r) { return !r.ok; });
-  if (outFile) fs.writeFileSync(outFile, JSON.stringify({ runs: runs, timing: timing, checks: results.length, failed: failed, crashed: crashed }));
+  if (outFile) {
+    fs.writeFileSync(outFile, JSON.stringify({
+      runs: runs, sheets: sheets, timing: timing, checks: results.length, failed: failed, crashed: crashed
+    }));
+  }
   failed.forEach(function (r) {
     console.log('실패 [' + r.scenario + '] ' + r.name + (r.detail ? ' → ' + r.detail.slice(0, 300) : ''));
   });

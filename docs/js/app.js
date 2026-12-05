@@ -4,6 +4,7 @@
 
   var Core = window.PKCore;
   var Store = window.PKStore;
+  var Sync = window.PKSync;
   var CONFIG = window.PK_CONFIG || {};
 
   var FLIGHT_MS = 280;        // 공이 날아가고 골키퍼가 몸을 날리는 시간
@@ -14,6 +15,11 @@
   var CONFIRM_LOCK_MS = 1000; // 다시 묻는 버튼을 누를 수 있게 되기까지
   var DEV_TRIALS = 12;        // ?dev=1 일 때 쿼터당 판수
   var TEXT_LIMIT = 500;
+  // 서버에 올리는 판 기록의 칸(이 순서대로 보낸다)
+  var TRIAL_FIELDS = ['q', 't', 'trial', 'shot', 'keeper', 'goal', 'p1', 'p1_hit', 'p1_lvl', 'p2', 'p2_hit', 'p2_lvl',
+                      'p3', 'p3_hit', 'p3_lvl', 'gk_mode', 'gk_plan', 'gk_lvl', 'decided_ms', 'shown_ms', 'touch_ms',
+                      'rt_ms', 'away'];
+  var SIDE_FIELDS = { shot: 1, keeper: 1, p1: 1, p2: 1, p3: 1 };   // 왼쪽 L, 오른쪽 R로 적는 칸
   var SCREENS = ['intro', 'resume', 'play', 'ready', 'rest', 'question', 'debrief', 'result'];
 
   var DEBRIEF = [
@@ -148,8 +154,101 @@
     el.play.setAttribute('data-phase', next);
   }
 
-  // 기록을 서버에 올리는 자리. 저장 주소가 정해지면 여기서 보낸다.
-  function sync() {}
+  // ---------- 서버에 올리기 ----------
+
+  function isoTime(ms) {
+    return ms ? new Date(ms).toISOString() : '';
+  }
+
+  // 세션 기록 한 줄(지금 상태 그대로)
+  function sessionRecord() {
+    var info = S.info || {};
+    var answers = S.answers || {};
+    var played = [0, 0, 0, 0];
+    var i;
+    for (i = 0; i < rows.length; i++) played[rows[i].q - 1] += 1;
+    S.seq = (S.seq || 0) + 1;
+    var record = {
+      version: S.version || '', started_at: isoTime(S.startedAt), ended_at: isoTime(S.endedAt),
+      completed: S.completed ? 1 : 0, reconsent: (S.reconsent === 0 || S.reconsent === 1) ? S.reconsent : '',
+      q_how: answers.how || '', q_changed: answers.changed || '', q_changed_detail: answers.detail || '',
+      q_read: answers.read || '',
+      n_per_quarter: S.n, n_away: S.nAway || 0, resumed: S.resumed || 0,
+      ua: info.ua || '', platform: info.platform || '', lang: info.lang || '',
+      screen_w: info.screen_w || '', screen_h: info.screen_h || '', dpr: info.dpr || '', inapp: info.inapp || '',
+      code: S.code || '', storage: info.storage === undefined ? '' : info.storage,
+      replay_mismatch: S.replayMismatch || 0, seq: S.seq
+    };
+    for (i = 0; i < Core.N_QUARTERS; i++) {
+      record['goals_q' + (i + 1)] = S.goals ? S.goals[i] : (played[i] === S.n ? goals[i] : '');
+    }
+    return record;
+  }
+
+  function trialRecords(q) {
+    var out = [];
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].q !== q) continue;
+      var line = [];
+      for (var c = 0; c < TRIAL_FIELDS.length; c++) {
+        var value = rows[i][TRIAL_FIELDS[c]];
+        line.push(SIDE_FIELDS[TRIAL_FIELDS[c]] ? 'LR'.charAt(value) : value);
+      }
+      out.push(line);
+    }
+    return out;
+  }
+
+  /* 올려야 하는데 아직 넘기지 않은 것을 보내는 쪽에 넘긴다: 끝난 쿼터의 판 기록, 다 끝났을 때의 세션 기록.
+     무엇을 넘겼는지 적어 두므로 여러 번 불러도 되고, 끊겼다 이어 했을 때 빠진 것이 있으면 여기서 채워진다. */
+  function sync() {
+    if (!S || !Sync.on()) return;
+    if (!S.up) S.up = {};
+    var done = S.stage === 'done';
+    var body;
+    var changed = false;
+    if (done && S.reconsent === 0) {
+      // 기록을 빼 달라고 한 경우: 아직 안 보낸 것은 버리고, 이미 올라간 것을 지워 달라고 한다
+      if (!S.up.end) {
+        Sync.forget(S.pid);
+        Sync.push({
+          v: 1, pid: S.pid, dev: S.dev ? 1 : 0, kind: 'withdraw',
+          session: { version: S.version || '', started_at: isoTime(S.startedAt), ended_at: isoTime(S.endedAt),
+                     n_per_quarter: S.n, code: S.code || '' }
+        });
+        S.up.end = 1;
+        changed = true;
+      }
+    } else {
+      var played = [0, 0, 0, 0];
+      for (var i = 0; i < rows.length; i++) played[rows[i].q - 1] += 1;
+      for (var q = S.startQ; q <= Core.N_QUARTERS; q++) {
+        if (played[q - 1] !== S.n || S.up['q' + q]) continue;
+        body = { v: 1, pid: S.pid, dev: S.dev ? 1 : 0, kind: 'quarter' };
+        body.trials = { q: q, cols: TRIAL_FIELDS, rows: trialRecords(q) };
+        body.session = sessionRecord();
+        Sync.push(body);
+        S.up['q' + q] = 1;
+        changed = true;
+      }
+      if (done && !S.up.end) {
+        Sync.push({ v: 1, pid: S.pid, dev: S.dev ? 1 : 0, kind: 'finish', session: sessionRecord() });
+        S.up.end = 1;
+        changed = true;
+      }
+    }
+    if (changed) save();
+  }
+
+  // 개발용: 결과 화면에 올리기 상태를 보여 준다.
+  function renderSync(state) {
+    if (!el.devSync || !S || !S.dev) return;
+    var text;
+    if (!state.on) text = '저장 주소 없음(이 기기에만 기록)';
+    else if (state.pending) text = '저장: ' + state.pending + '건 대기 중' + (state.error ? ' · ' + state.error : '');
+    else text = '저장: 모두 올라감(' + state.sent + '건)';
+    el.devSync.textContent = text;
+  }
 
   // ---------- 세션 ----------
 
@@ -188,6 +287,13 @@
 
   function seedOf() {
     return Core.fnv1a32(S.pid);
+  }
+
+  function allQuartersQueued() {
+    for (var q = S.startQ; q <= Core.N_QUARTERS; q++) {
+      if (!S.up || !S.up['q' + q]) return false;
+    }
+    return true;
   }
 
   // 적어 둔 슛 기록으로 진행 상태를 되살린다.
@@ -451,7 +557,7 @@
     }
     if (row.t >= S.n) {
       save();
-      sync('quarter', row.q);
+      sync();
       showRest(row.q);
       return;
     }
@@ -741,7 +847,7 @@
     }
     S.stage = 'done';
     save();
-    sync('finish');
+    sync();
     showResult(false, shownGoals);
   }
 
@@ -768,6 +874,7 @@
     el.btnCopy.disabled = !S.code;
     el.copyMsg.textContent = '';
     el.devReset.hidden = !S.dev;
+    renderSync(Sync.status());
     show('result');
   }
 
@@ -867,6 +974,7 @@
     }
     restoreGame();
     save();
+    sync();
     if (S.stage === 'play') {
       awayFlag = true;    // 끊겼다 이어 한 첫 판에도 화면 이탈 표시를 남긴다
       if (engine.finished()) showRest(Core.N_QUARTERS);
@@ -919,6 +1027,7 @@
     el.btnCopy = byId('btn-copy');
     el.copyMsg = byId('copy-msg');
     el.devReset = byId('dev-reset');
+    el.devSync = byId('dev-sync');
     el.pause = byId('overlay-pause');
     el.btnUnpause = byId('btn-unpause');
     el.rotate = byId('overlay-rotate');
@@ -951,6 +1060,7 @@
       e.preventDefault();
       if (!S || !S.dev) return;
       Store.clearAll();
+      Sync.clear();
       window.location.reload();
     };
 
@@ -981,11 +1091,22 @@
       if (shownScreen === 'play') e.preventDefault();
     }, false);
     document.addEventListener('visibilitychange', function () {
-      if (document.hidden) leave();
-      else wake();
+      if (document.hidden) {
+        leave();
+        Sync.lastChance();
+      } else {
+        wake();
+        Sync.wake();
+      }
     }, false);
     window.addEventListener('blur', leave, false);
-    window.addEventListener('pagehide', leave, false);
+    window.addEventListener('pagehide', function () {
+      leave();
+      Sync.lastChance();
+    }, false);
+    window.addEventListener('online', function () {
+      Sync.wake();
+    }, false);
     window.addEventListener('popstate', onPopState, false);
     window.addEventListener('resize', onResize, false);
     window.addEventListener('orientationchange', onResize, false);
@@ -993,15 +1114,21 @@
 
   function boot() {
     Store.init(opt.dev ? 'pk1dev.' : 'pk1.');
-    if (opt.dev && opt.reset) Store.clearAll();
+    Sync.init(CONFIG.endpoint, Store, { fast: opt.instant });
+    if (opt.dev && opt.reset) {
+      Store.clearAll();
+      Sync.clear();
+    }
     bind();
+    Sync.watch(renderSync);
+    Sync.wake();
     stage = new window.PKStage();
     if (opt.dev) {
       el.devBadge.hidden = false;
       el.devBadge.textContent = '개발용 · 쿼터당 ' + opt.n + '판' + (opt.auto ? ' · 자동' : '');
       window.__pk = function () {
         return { session: S, rows: rows, goals: goals, phase: phase, screen: shownScreen, paused: paused, rotated: rotated,
-                 practice: practice ? practice.i : -1 };
+                 practice: practice ? practice.i : -1, sync: Sync.status() };
       };
     }
     checkRotation();
@@ -1009,6 +1136,9 @@
     if (saved && saved.v === 1 && Core.isValidPid(saved.pid)) {
       S = saved;
       if (S.stage === 'done') {
+        // 올리지 못한 기록이 남아 있으면 다시 보낸다
+        if (Sync.on() && S.reconsent !== 0 && !(S.up && S.up.end && allQuartersQueued())) restoreGame();
+        sync();
         showResult(true);
         return;
       }

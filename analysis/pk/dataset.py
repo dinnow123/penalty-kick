@@ -126,6 +126,11 @@ def load_dataset(trials=(), sessions=(), codes=(), include_dev=False, include_in
                  "cross_mismatch": mismatch, "included": False, "reason": ""}
         if consent is False:
             entry["reason"] = "설명을 들은 뒤 자료 사용에 동의하지 않음"
+            if csv_s is not None and csv_s.trials:
+                # 지워 달라는 요청이 서버에 닿지 않은 경우(연결이 끊긴 채 창을 닫음 등). 손으로 지워야 한다.
+                data.problems.append(
+                    "%s: 자료 사용에 동의하지 않은 참여자인데 시트에 판 기록이 %d줄 남아 있습니다. "
+                    "시트(trials)에서 이 참여자의 줄을 지워 주세요. 분석에는 쓰지 않았습니다." % (pid, len(csv_s.trials)))
         elif chosen is None:
             entry["reason"] = "판 기록 없음"
         elif dev and not include_dev:

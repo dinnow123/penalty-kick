@@ -224,6 +224,16 @@ def write_sessions_csv(path, metas):
             w.writerow(m)
 
 
+def _plain_text(value):
+    """수식처럼 생긴 글(=, +, -, @로 시작)을 시트에 글자 그대로 넣으려고 붙인 맨 앞의 작은따옴표를 뗀다.
+
+    시트는 보통 이 따옴표를 스스로 감추지만, 그대로 내려오는 경우에도 답이 원래대로 읽히게 한다.
+    """
+    if isinstance(value, str) and len(value) > 1 and value[0] == "'" and value[1] in "=+-@'":
+        return value[1:]
+    return value
+
+
 def read_sessions_csv(path):
     """세션 기록 CSV를 {참여자 ID: 기록}으로 읽는다. 같은 ID가 여러 줄이면 마지막 줄이 이긴다."""
     out = {}
@@ -231,5 +241,5 @@ def read_sessions_csv(path):
         for raw in csv.DictReader(f):
             pid = (raw.get("pid") or "").strip()
             if pid:
-                out.setdefault(pid, {}).update({k: v for k, v in raw.items() if v not in (None, "")})
+                out.setdefault(pid, {}).update({k: _plain_text(v) for k, v in raw.items() if v not in (None, "")})
     return out

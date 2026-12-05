@@ -622,3 +622,8 @@ textarea::placeholder {
 #overlay-rotate {
   z-index: 30;
 }
+
+#dev-sync {
+  display: block;
+  margin-bottom: 6px;
+}

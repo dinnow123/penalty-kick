@@ -389,6 +389,32 @@ def test_code_overrides_when_consent_was_declined_there(tmp_path, sessions):
     assert data.sessions == [] and "동의하지 않음" in data.excluded[0]["reason"]
 
 
+def test_leftover_rows_of_a_declined_participant_are_reported(tmp_path, sessions):
+    """빼 달라고 한 사람의 판 기록이 시트에 남아 있으면(지워 달라는 요청이 닿지 않은 경우) 지우라고 알려 준다."""
+    s = sessions[1]
+    no_data = code_from_session(s, reconsent=False, include_data=False)
+    files = write_files(tmp_path, [s], None, [no_data])                    # 세션 기록 없이 판 기록만 남은 경우
+    data = load_dataset(files["trials"], codes=files["codes"], include_incomplete=True)
+    assert data.sessions == [] and "동의하지 않음" in data.log[0]["reason"]
+    assert len(data.problems) == 1 and s.pid in data.problems[0] and "지워 주세요" in data.problems[0]
+    gone = write_files(tmp_path, [], None, [no_data], name="gone")          # 제대로 지워진 경우에는 알릴 것이 없다
+    assert load_dataset(gone["trials"], codes=gone["codes"]).problems == []
+
+
+def test_session_answers_that_look_like_formulas_are_read_as_written(tmp_path):
+    """수식처럼 생긴 답에는 서버가 작은따옴표를 붙여 시트에 넣는다. 그 따옴표가 남아 내려와도 답은 원래대로 읽힌다."""
+    from pk.records import read_sessions_csv
+    path = tmp_path / "sessions.csv"
+    path.write_text("pid,q_how,q_changed_detail\r\n"
+                    "AAAAAAAA,'=1+1,=1+1\r\n"
+                    "BBBBBBBB,'-_- 그냥,''따옴표로 시작\r\n"
+                    "CCCCCCCC,'따옴표로 시작,\"쉼표, 그리고 줄\n바꿈\"\r\n", encoding="utf-8", newline="")
+    got = read_sessions_csv(str(path))
+    assert (got["AAAAAAAA"]["q_how"], got["AAAAAAAA"]["q_changed_detail"]) == ("=1+1", "=1+1")
+    assert (got["BBBBBBBB"]["q_how"], got["BBBBBBBB"]["q_changed_detail"]) == ("-_- 그냥", "'따옴표로 시작")
+    assert (got["CCCCCCCC"]["q_how"], got["CCCCCCCC"]["q_changed_detail"]) == ("'따옴표로 시작", "쉼표, 그리고 줄\n바꿈")
+
+
 def test_code_fills_in_when_sheet_is_partial(tmp_path, sessions):
     s = sessions[2]
     partial = Session(s.pid, s.trials[:300], "sim", n_per_quarter=150)
