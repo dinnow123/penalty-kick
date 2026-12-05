@@ -30,4 +30,5 @@ def test_js_check_really_detects_a_difference(tmp_path):
     shutil.copy(os.path.join(HERE, "check_js_core.js"), work / "check_js_core.js")
     shutil.copytree(os.path.join(HERE, "..", "docs"), tmp_path / "docs")
     done = subprocess.run(["node", str(work / "check_js_core.js")], capture_output=True, text=True, timeout=120)
-    assert done.returncode == 1 and "실패 1건" in done.stdout
+    # 같은 기준값을 쓰는 검사가 둘(전체 진행, 중간에서 이어 하기)이라 2건이 걸린다
+    assert done.returncode == 1 and "실패 2건" in done.stdout and "401번째 글자부터 다름" in done.stdout
