@@ -10,6 +10,8 @@
     수반성의 강도  읽는 골키퍼의 쿼터에서 골키퍼가 실제로 '읽고 뛴' 판의 비율과 그 판에서의 선방률.
                 기준에 드는 문맥이 없어 무작위로 뛴 판('찍은 판')에서는 결과가 선택과 무관하다.
     보조        게임에서 기록한 P1·P2·P3(골키퍼가 실제로 읽은 정도), 더 긴 K4·K5, N2, 버릇 지표.
+    사후 보조   자료를 본 뒤에 만든 보조 지표(2026-12-06 사용자 요청). 분석 계획에 처음부터 있던 것이 아니므로 보조 근거로만 쓴다.
+                기억이 짧은 예측기(최근 10·20·30판, metrics.short_memory_test)와 N3의 2→3쿼터 비교(POSTHOC_PAIRS).
 
 계산하는 것
     1. 전제 확인(1쿼터): 이항 검정, 순서 섞기 검정(참여자별. 전체를 합친 것은 group_summary), 버릇 지표
@@ -25,8 +27,8 @@ import statistics as st
 from .engine import BLOCK_SIZE, KEEPER_BY_QUARTER, PREDICTOR_WINDOW, TRIALS_PER_QUARTER
 from .kickers import make_kicker
 from .metrics import (FAMILY, alternation_rate, binom_test, family_reference, family_test, left_rate, lz_normalized,
-                      lz_reference, minp_test, online_hits, rate, run_histogram, run_lengths, shuffle_test,
-                      sign_flip_test, two_proportions, wilson_ci, win_stay_lose_shift)
+                      lz_reference, minp_test, online_hits, rate, run_histogram, run_lengths, short_memory_test,
+                      shuffle_test, sign_flip_test, two_proportions, wilson_ci, win_stay_lose_shift)
 from .records import check_integrity, random_pid, simulate_session
 from .rng import STREAM_EXTRA, sub_seed
 
@@ -38,6 +40,7 @@ PREMISE_SPECS = RESET + EXTRA                     # 1쿼터 전제 확인에 쓰
 PREMISE = tuple(name for name, _, _ in PREMISE_SPECS)
 HIT_NAMES = tuple(n for n, _, _ in RESET) + LOGGED + tuple(n for n, _, _ in EXTRA)
 COMPARE_PAIRS = ((1, 2), (1, 3), (3, 4), (1, 4))
+POSTHOC_PAIRS = (("N3", 2, 3),)                   # 자료를 본 뒤에 더한 비교(3쿼터 골키퍼가 결과까지 보게 되었을 때 N3가 줄었나)
 ALPHA = 0.05
 
 QUARTER_NAMES = {1: "기저선", 2: "수반 강화", 3: "조형", 4: "비수반 강화"}
@@ -214,6 +217,7 @@ def analyze_session(session, n_shuffle=1000, n_lz_ref=1000, n_read_ref=None):
             "lz": lz_normalized(qs, n_lz_ref),
             "rt_median": _median([session.trials[i].get("rt_ms") for i in idx]),
             "away": sum(1 for i in idx if session.trials[i].get("away")),
+            "short_memory": short_memory_test(qs, qg),          # 자료를 본 뒤에 만든 보조 지표
         })
         entry["read_test"] = family_test(entry["hit"]["N1"][0], entry["hit"]["N3"][0], entry["lz"]["c"], len(idx),
                                          n_read_ref)
@@ -228,7 +232,7 @@ def analyze_session(session, n_shuffle=1000, n_lz_ref=1000, n_read_ref=None):
         for b0 in range(0, len(idx), BLOCK_SIZE):
             part = idx[b0:b0 + BLOCK_SIZE]
             block = {"q": q, "block": len(result["blocks"]) + 1, "n": len(part),
-                     "goal": rate([goals[i] for i in part])}
+                     "goal": rate([goals[i] for i in part]), "goals": sum(goals[i] for i in part)}
             for name in LOGGED + tuple(nm for nm, _, _ in EXTRA):
                 block[name] = rate([hits[name][i] for i in part])
             result["blocks"].append(block)
@@ -242,6 +246,14 @@ def analyze_session(session, n_shuffle=1000, n_lz_ref=1000, n_read_ref=None):
                 cmp = two_proportions(ka, na, kb, nb)
                 cmp.update({"measure": name, "a": a, "b": b, "rate_a": ka / na, "rate_b": kb / nb})
                 result["comparisons"].append(cmp)
+    result["posthoc"] = []                       # 자료를 본 뒤에 더한 비교
+    for name, a, b in POSTHOC_PAIRS:
+        if a in qd and b in qd:
+            ka, na = qd[a]["hit"][name]
+            kb, nb = qd[b]["hit"][name]
+            cmp = two_proportions(ka, na, kb, nb)
+            cmp.update({"measure": name, "a": a, "b": b, "rate_a": ka / na, "rate_b": kb / nb})
+            result["posthoc"].append(cmp)
     result["verdicts"] = interpret(result)
     result["notes"] = [verdict_text(v) for v in result["verdicts"]]
     result["note"] = " / ".join(result["notes"])

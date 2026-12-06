@@ -11,19 +11,20 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "analysis"))
 
 from pk.analysis import (ALPHA, COMPARE_PAIRS, EXPLOITED, GUESS_LEVEL, HIT_NAMES, NEAR_CHANCE,           # noqa: E402
-                         NONCONTINGENT, PREMISE, READ, analyze_session, contingency, contingency_baseline,
+                         NONCONTINGENT, POSTHOC_PAIRS, PREMISE, READ, analyze_session, contingency, contingency_baseline,
                          group_summary, hit_rate, lz_change, moved, pooled_premise, readable, reinforcement,
                          verdict_text)
 from pk.codec import code_length, encode_code, find_codes, unreadable_lines                  # noqa: E402
 from pk.dataset import load_dataset, read_pilot_ids                                          # noqa: E402
 from pk.kickers import make_kicker                                                           # noqa: E402
-from pk.metrics import (FAMILY, NULL_FILE, binom_pmf, critical_count, family_null,           # noqa: E402
-                        family_reference, family_test, family_thresholds, load_null_cells, lz76,
-                        lz_reference, minp_test, null_cells, null_triples, online_hits, rate, shuffle_test)
+from pk.metrics import (FAMILY, NULL_FILE, SHORT_WINDOWS, binom_pmf, critical_count,          # noqa: E402
+                        family_null, family_reference, family_test, family_thresholds, load_null_cells, lz76,
+                        lz_reference, minp_test, null_cells, null_triples, online_hits, rate, short_memory_rate,
+                        short_memory_reference, short_memory_scores, short_memory_test, shuffle_test)
 from pk.records import (Session, code_from_session, random_pid, simulate_session,            # noqa: E402
                         write_sessions_csv, write_trials_csv)
 from pk.reward import reward, reward_text, won                                               # noqa: E402
-from pk.report import (FAMILY_LABEL, TABLE_RULES, block_table, build_report, comparison_table,     # noqa: E402
+from pk.report import (FAMILY_LABEL, POSTHOC_LABEL, TABLE_RULES, block_table, build_report, comparison_table,     # noqa: E402
                        contingency_cells, levels_text, premise_table, quarter_table, read_cell, shorten,
                        summary_table, table_rows, text_width, wrap)
 
@@ -522,10 +523,15 @@ def test_tables_and_report(tmp_path, sessions, results):
     assert len(rows) == 4 and all(len(r) == len(header) for r in rows)
     header, rows = quarter_table(res)
     assert len(rows) == 16 and all(len(r) == len(header) for r in rows)
+    marked = [h for h in header if POSTHOC_LABEL in h]        # 자료를 본 뒤에 만든 보조 지표는 칸 이름에 표시한다
+    assert len(marked) == 2 * len(SHORT_WINDOWS) and all("짧은 기억" in h for h in marked)
     header, rows = block_table(res)
     assert len(rows) == 80 and all(len(r) == len(header) for r in rows)
-    header, rows = comparison_table(res)                     # 적중률 8개와 LZ
-    assert len(rows) == 4 * len(COMPARE_PAIRS) * (len(HIT_NAMES) + 1) and all(len(r) == len(header) for r in rows)
+    header, rows = comparison_table(res)                     # 적중률 8개와 LZ, 그리고 자료를 본 뒤에 더한 비교
+    assert len(rows) == 4 * (len(COMPARE_PAIRS) * (len(HIT_NAMES) + 1) + len(POSTHOC_PAIRS))
+    assert all(len(r) == len(header) for r in rows)
+    posthoc = [r for r in rows if r[2] == POSTHOC_LABEL]
+    assert [(r[1], r[3]) for r in posthoc] == [("N3", "2쿼터→3쿼터")] * 4
     assert sum(1 for r in rows if r[1] == "LZ") == 4 * len(COMPARE_PAIRS)
     group = group_summary(res)
     header, rows = premise_table(res, group)                 # 참여자마다 예측기 5개, LZ, 종합. 그리고 전체를 합친 것
@@ -547,7 +553,10 @@ def test_tables_and_report(tmp_path, sessions, results):
                    "표 2-8. 버릇 지표", "## 3. 전제 확인", "표 3-1. 참여자별 결과", "종합 p (순서 섞기 기준)",
                    "표 3-2. 전체 참여자를 합친 결과", "세 주 지표를 전체로 합쳐서 함께 본 종합 p", "## 4. 쿼터 비교",
                    "표 4-2. 주 지표: LZ 압축률의 변화", "## 7. 참여자별 기록", "골키퍼가 쓴 문맥(수반성의 강도의 내역)",
-                   "그냥 느낌대로 찼어요", "중간부터 잘 막는 것 같았음", res[0]["pid"], "p.png"):
+                   "그냥 느낌대로 찼어요", "중간부터 잘 막는 것 같았음", res[0]["pid"], "p.png",
+                   "표 2-9. 읽는 골키퍼의 쿼터: 30판 블록별 선방률", "2쿼터 1~30판", "3쿼터 121~150판",
+                   "표 4-4. %s: 기억이 짧은 예측기" % POSTHOC_LABEL, "표 4-5. %s: N3 적중률의 2→3쿼터 변화" % POSTHOC_LABEL,
+                   "평균으로의 회귀"):
         assert needle in text
     assert "%%" not in text and "%s" not in text and "%d" not in text      # 서식 문자가 그대로 남지 않았는지
     for pid, q, goals, n, _ in group["exploited"]:
@@ -731,3 +740,74 @@ def test_device_and_progress_text():
     assert session_time_cells({"meta": meta, "timing": timing}) == ["컴퓨터(Mac) · Chrome", 16.8, 14.6, "1", "0"]
     assert progress_text({"meta": {}, "timing": None}) == ""
     assert session_time_cells({"meta": {}, "timing": None}) == ["", "", "", "", ""]
+
+
+# ---------- 자료를 본 뒤에 만든 보조 지표 (2026-12-06) ----------
+
+def _wsls(n, seed, inverse=False):
+    """'넣으면 그대로, 막히면 반대'(inverse면 거꾸로)로 차는 수열. 골은 무작위."""
+    rnd = random.Random(seed)
+    shots, goals = [rnd.getrandbits(1)], [rnd.getrandbits(1)]
+    for _ in range(n - 1):
+        stay = goals[-1] == 1
+        if inverse:
+            stay = not stay
+        shots.append(shots[-1] if stay else 1 - shots[-1])
+        goals.append(rnd.getrandbits(1))
+    return shots, goals
+
+
+def test_short_memory_scores_by_hand():
+    # 넘어감: (골, 그대로) (골, 그대로) → 셋째 넘어감에서 골 뒤라면 '그대로'를 예측
+    shots = [0, 0, 0, 0, 1]
+    goals = [1, 1, 1, 0, 1]
+    assert short_memory_scores(shots, goals, 10) == [None, None, 1.0, 1.0, None]   # 마지막 판: 선방 뒤의 기억이 없음
+    # 동률이면 0.5: 골 뒤에 한 번 그대로, 한 번 바꿈
+    assert short_memory_scores([0, 0, 1, 1], [1, 1, 1, 1], 10) == [None, None, 0.0, 0.5]
+    # 범위 1: 바로 앞 넘어감 하나만 기억한다
+    assert short_memory_scores([0, 0, 1, 0, 0], [1, 1, 1, 1, 1], 1) == [None, None, 0.0, 1.0, 0.0]
+
+
+def test_short_memory_follows_a_rule_that_changes():
+    """규칙을 중간에 뒤집는 수열: 짧은 기억은 금방 따라가고, 긴 기억(쿼터 전체)은 뒤집힌 뒤에 틀린다."""
+    a_shots, a_goals = _wsls(75, 1)
+    b_shots, b_goals = _wsls(75, 2, inverse=True)
+    shots, goals = a_shots + b_shots, a_goals + b_goals
+    short, _ = short_memory_rate(shots, goals, 10)
+    long, _ = short_memory_rate(shots, goals, 1000)
+    assert short > 0.85 and long < 0.75 and short > long + 0.15
+    assert short_memory_rate(*_wsls(150, 3), 10)[0] == 1.0
+
+
+def test_short_memory_reference_and_test():
+    ref = short_memory_reference(150)
+    for w in SHORT_WINDOWS:
+        values = ref[w]
+        assert len(values) == 2000 and values == sorted(values)
+        assert 0.49 < sum(values) / len(values) < 0.51          # 버릇이 없으면 반반
+        assert 0.55 < values[int(0.975 * len(values)) - 1] < 0.60
+    assert short_memory_reference(150) is ref                    # 같은 길이는 한 번만 계산
+    out = short_memory_test(*_wsls(150, 4))
+    assert set(out) == set(SHORT_WINDOWS)
+    assert all(t["rate"] == 1.0 and t["p"] < 0.001 and t["rate"] > t["ref_hi"] for t in out.values())
+    rnd = random.Random(9)
+    shots = [rnd.getrandbits(1) for _ in range(150)]
+    goals = [rnd.getrandbits(1) for _ in range(150)]
+    out = short_memory_test(shots, goals)
+    assert all(0 < t["p"] <= 1 and t["counted"] > 140 for t in out.values())
+
+
+def test_posthoc_values_in_the_analysis(results):
+    for r in results:
+        for q, e in r["quarters"].items():
+            assert set(e["short_memory"]) == set(SHORT_WINDOWS)
+        assert [(c["measure"], c["a"], c["b"]) for c in r["posthoc"]] == list(POSTHOC_PAIRS)
+        c = r["posthoc"][0]
+        k2, n2 = r["quarters"][2]["hit"]["N3"]
+        k3, n3 = r["quarters"][3]["hit"]["N3"]
+        assert abs(c["diff"] - (k3 / n3 - k2 / n2)) < 1e-12
+        for b in r["blocks"]:
+            assert abs(b["goal"] - b["goals"] / b["n"]) < 1e-12
+    by_kind = dict(zip(KINDS, results))
+    wsls = by_kind["wsls80"]["quarters"][1]["short_memory"]       # 결과에 따라 차는 버릇은 짧은 기억에 잘 읽힌다
+    assert all(t["rate"] > t["ref_hi"] for t in wsls.values())

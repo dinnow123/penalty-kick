@@ -2,7 +2,7 @@
 
 지표의 역할은 analysis.py의 설명과 같다: 주 지표(N1·N3 적중률, LZ 압축률과 셋을 함께 본 '읽힘' 판정),
 받은 강화(골 성공률), 수반성의 강도(골키퍼가 읽고 뛴 판의 비율과 그 판의 선방률), 골키퍼 쪽 기록(P1·P2·P3),
-보조(N2, K4, K5, 버릇 지표).
+보조(N2, K4, K5, 버릇 지표), 자료를 본 뒤에 만든 보조 지표(기억이 짧은 예측기, N3의 2→3쿼터 비교).
 그림(figures.py)과 달리 추가 패키지 없이 돌아간다.
 """
 
@@ -11,10 +11,10 @@ import datetime
 import os
 import unicodedata
 
-from .analysis import (ALPHA, COMPARE_PAIRS, HIT_NAMES, LEVEL_TEXT, LOGGED, MAIN, PREMISE, QUARTER_KEEPER,
-                       QUARTER_NAMES, contingency_baseline, hit_rate, lz_change)
-from .engine import PREDICTOR_WINDOW, TRIALS_PER_QUARTER
-from .metrics import critical_count, detectable_difference, family_thresholds
+from .analysis import (ALPHA, COMPARE_PAIRS, HIT_NAMES, LEVEL_TEXT, LOGGED, MAIN, POSTHOC_PAIRS, PREMISE,
+                       QUARTER_KEEPER, QUARTER_NAMES, contingency_baseline, hit_rate, lz_change)
+from .engine import BLOCK_SIZE, PREDICTOR_WINDOW, TRIALS_PER_QUARTER
+from .metrics import SHORT_WINDOWS, binom_test, critical_count, detectable_difference, family_thresholds
 
 SOURCE_NAMES = {"csv": "시트 기록", "code": "결과 코드에서 복원", "sim": "가짜 키커"}
 ALL_HITS = HIT_NAMES                                   # N1, N2, N3, P1, P2, P3, K4, K5
@@ -25,6 +25,7 @@ COMPARE_EXTRA = ("P1", "P3", "K5")                     # 쿼터 비교 표에 �
 PREDICTOR_DESC = {"N1": "직전 1번", "N2": "직전 2번", "N3": "직전 3번+결과", "K4": "직전 4번", "K5": "직전 5번"}
 TABLE_RULES = (4, 6, 9, 11, 16)                        # 참여자별 표에서 위에 가는 선을 넣는 행(묶음의 경계)
 FAMILY_LABEL = "종합(N1·N3·LZ)"                         # 세 주 지표를 함께 본 판정
+POSTHOC_LABEL = "자료를 본 뒤에 만든 보조 지표"                # 분석 계획에 처음부터 있지 않았던 것(2026-12-06에 더함)
 
 
 # ---------- 글자 다루기 ----------
@@ -433,6 +434,9 @@ def quarter_table(results):
                "골키퍼가 쓴 문맥별 판수(선방)",
                "왼쪽 비율(%)", "직전과 반대로 찬 비율(%)", "이어 찬 길이 평균", "이어 찬 길이 최장", "골 뒤 같은 쪽(%)",
                "선방 뒤 반대쪽(%)", "터치 시간 중앙값(ms)", "화면 이탈 판수"]
+    for w in SHORT_WINDOWS:
+        header += ["짧은 기억 예측기(최근 %d판) 적중률(%%) [%s]" % (w, POSTHOC_LABEL),
+                   "짧은 기억 예측기(최근 %d판) 난수보다 높은가(단측 p) [%s]" % (w, POSTHOC_LABEL)]
     rows = []
     for r in results:
         for q, e in sorted(r["quarters"].items()):
@@ -453,6 +457,9 @@ def quarter_table(results):
                 row += [""] * 9
             row += [num(e["left"]), num(e["alt"]), round(e["mean_run"], 2), e["max_run"], num(e["win_stay"]),
                     num(e["lose_shift"]), "" if e["rt_median"] is None else int(e["rt_median"]), e["away"]]
+            for w in SHORT_WINDOWS:
+                t = e["short_memory"][w]
+                row += [num(t["rate"]), round(t["p"], 4)] if t["counted"] else ["", ""]
             rows.append(row)
     return header, rows
 
@@ -484,6 +491,10 @@ def comparison_table(results):
                 rows.append([r["pid"], "LZ", ROLE["LZ"], "%d쿼터→%d쿼터" % (a, b), "무작위=1", round(ch["norm_a"], 3),
                              round(ch["norm_b"], 3), round(ch["diff"], 3), "", "", "", "", round(ch["limit"], 3),
                              "예" if ch["clear"] else "아니오"])
+        for c in r.get("posthoc", []):
+            rows.append([r["pid"], c["measure"], POSTHOC_LABEL, "%d쿼터→%d쿼터" % (c["a"], c["b"]), "%(차이는 %p)",
+                         num(c["rate_a"]), num(c["rate_b"]), num(c["diff"]), num(c["lo"]), num(c["hi"]),
+                         round(c["z"], 3), round(c["p"], 4), "", "예" if c["p"] < ALPHA else "아니오"])
     return header, rows
 
 
@@ -552,6 +563,25 @@ def diff_cell(c):
 
 def lz_diff_cell(ch):
     return "%+.2f (%s)" % (ch["diff"], "뚜렷한 변화" if ch["clear"] else "우연 범위 안")
+
+
+def short_cell(entry):
+    """기억이 짧은 예측기의 적중률(최근 10 · 20 · 30판). \\* = 난수 수열의 95% 범위의 위쪽 끝(위 2.5%)보다 높음."""
+    parts = []
+    for w in SHORT_WINDOWS:
+        t = entry["short_memory"][w]
+        if not t["counted"]:
+            parts.append("–")
+        else:
+            parts.append("%.0f%s" % (100 * t["rate"], "\\*" if t["rate"] > t["ref_hi"] + 1e-12 else ""))
+    return " · ".join(parts)
+
+
+def save_block_cell(block):
+    """한 블록의 선방률. \\* = 50%와 다름(양측 이항 검정 p<.05)."""
+    saves = block["n"] - block["goals"]
+    p = binom_test(saves, block["n"], alternative="two-sided")
+    return "%s%s" % (pct(saves / block["n"]), "\\*" if p < ALPHA else "")
 
 
 def baseline_text(n_per_quarter, n_sessions):
@@ -635,7 +665,10 @@ def build_report(results, dataset, group, inputs, figures=None, baseline_session
                   ", LZ 압축률 차이는 약 %.2f" % lz_limit if lz_limit is not None else ""))
     out.append("- 지표를 여러 개 한꺼번에 보기 때문에 우연히 \\*가 붙는 칸이 몇 개는 나올 수 있다(그래서 '읽힘'은 종합 p로 판정한다). "
                "종합 p도 참여자 수 × 4개 쿼터를 한꺼번에 보면 한두 칸은 우연히 .05 아래로 나올 수 있다. "
-               "'자동 판정'은 정해 둔 규칙으로 기계적으로 낸 1차 판정이며 최종 해석은 사람이 한다.\n")
+               "'자동 판정'은 정해 둔 규칙으로 기계적으로 낸 1차 판정이며 최종 해석은 사람이 한다.")
+    out.append("- **%s**(표 4-4, 4-5): 실제 참여자의 기록을 본 뒤(2026-12-06)에 더한 것이다. 분석 계획에 처음부터 있던 지표가 아니고, "
+               "무엇을 볼지 자료를 보고 정했으므로 우연히 뚜렷하게 나온 것을 골랐을 수 있다. 보조 근거로만 쓰고, 판정('읽힘', '덜 읽히게 됨')에는 "
+               "쓰지 않는다.\n" % POSTHOC_LABEL)
 
     out.append("## 1. 자료 목록\n")
     rows = []
@@ -693,6 +726,73 @@ def _person_block(out, r, figures, heading):
     rows, qs = table_rows(r)
     rows = [["골키퍼"] + [QUARTER_KEEPER.get(q, "") for q in qs]] + rows
     out.append(md_table(["쿼터별 지표"] + ["%d쿼터 %s" % (q, QUARTER_NAMES.get(q, "")) for q in qs], rows))
+
+
+def _save_block_table(out, full):
+    """표 2-9: 읽는 골키퍼의 쿼터(2·3쿼터)를 30판 블록으로 나눈 선방률. 학습 곡선(분석 계획 2번)의 그 부분을 표로 옮긴 것."""
+    quarters = (2, 3)
+    if not full:
+        return
+    blocks = {(r["pid"], q): [b for b in r["blocks"] if b["q"] == q] for r in full for q in quarters}
+    header = ["참여자"]
+    for q in quarters:
+        longest = max((blocks[(r["pid"], q)] for r in full), key=len)
+        start = 1
+        for b in longest:
+            header.append("%d쿼터 %d~%d판" % (q, start, start + b["n"] - 1))
+            start += b["n"]
+        header.append("%d쿼터 전체" % q)
+    rows = []
+    for r in full:
+        row = [r["pid"]]
+        for q in quarters:
+            cells = [save_block_cell(b) for b in blocks[(r["pid"], q)]]
+            width = max(len(blocks[(x["pid"], q)]) for x in full)
+            row += cells + ["–"] * (width - len(cells))
+            row.append(pct(r["quarters"][q]["save_rate"]))
+        rows.append(row)
+    out.append("### 표 2-9. 읽는 골키퍼의 쿼터: %d판 블록별 선방률\n" % BLOCK_SIZE)
+    out.append("2쿼터의 선방률은 P1 적중률, 3쿼터의 선방률은 P3 적중률과 같다(학습 곡선의 2·3쿼터 부분을 표로 옮긴 것). "
+               "쿼터 전체의 선방률이 50%% 근처여도 블록마다 흐름이 다를 수 있다. 예를 들어 쿼터 초반에 많이 막힌 뒤 차는 방식을 바꾸면 "
+               "첫 블록만 높고 뒤 블록은 낮게 나온다. %d판 블록은 버릇이 없어도 33~67%% 사이를 오르내린다. "
+               "\\* = 그 블록의 선방률이 50%%와 다름(양측 이항 검정 p<.05).\n" % BLOCK_SIZE)
+    out.append(md_table(header, rows))
+
+
+def _posthoc_tables(out, full):
+    """표 4-4, 4-5: 자료를 본 뒤에 만든 보조 지표. 분석 계획에 처음부터 있던 것이 아니다."""
+    quarters = (1, 2, 3, 4)
+    if not full:
+        return
+    out.append("### 표 4-4. %s: 기억이 짧은 예측기의 적중률\n" % POSTHOC_LABEL)
+    ref = full[0]["quarters"][1]["short_memory"]
+    refs = ", ".join("최근 %d판 %s" % (w, pct(ref[w]["ref_hi"], 1)) for w in SHORT_WINDOWS)
+    out.append("주 지표(N1·N3)는 한 쿼터를 하나의 표로 세므로, 짧게 보면 규칙이 있는데 그 규칙을 자주 바꾸는 사람은 읽히지 않는 것처럼 나올 수 있다. "
+               "그래서 최근 몇 판만 기억하는 예측기를 더했다. 이 예측기는 쿼터마다 빈 기억에서 시작하고, 최근 W판의 넘어감(앞 판 → 이번 판)만 기억한다. "
+               "직전 판이 골이었는지 선방이었는지에 따라, 같은 결과 뒤에 '같은 쪽'과 '반대쪽' 가운데 더 많았던 쪽으로 찰 것이라고 예측한다"
+               "(동률이면 0.5로 셈). 칸마다 W = %s판의 적중률(%%)이다. 같은 길이의 난수 수열(슛도 골도 반반) %s개에서는 평균이 %s이고, "
+               "95%% 범위의 위쪽 끝은 %s이다. \\* = 그 위쪽 끝보다 높음(범위를 세 가지 보므로 지표 하나를 5%%로 볼 때보다 조금 엄격하게 잡았다).\n"
+               % (" · ".join(str(w) for w in SHORT_WINDOWS), "{:,}".format(ref[SHORT_WINDOWS[0]]["n_ref"]),
+                  pct(ref[SHORT_WINDOWS[0]]["ref_mean"], 1), refs))
+    rows = [[r["pid"]] + [short_cell(r["quarters"][q]) for q in quarters] for r in full]
+    out.append(md_table(["참여자"] + ["%d쿼터 (최근 %s판)" % (q, "·".join(str(w) for w in SHORT_WINDOWS)) for q in quarters],
+                        rows))
+    for name, a, b in POSTHOC_PAIRS:
+        out.append("### 표 4-5. %s: %s 적중률의 %d→%d쿼터 변화\n" % (POSTHOC_LABEL, name, a, b))
+        out.append("%d쿼터 골키퍼(P3)는 직전 결과까지 보므로, %d쿼터에 결과에 따른 버릇(%s)이 컸던 사람에게서 그 버릇이 줄었는지를 본다. "
+                   "대괄호는 95%% 신뢰구간, p는 두 비율의 차이 검정이다. %d쿼터 값이 높았던 사람일수록 평균으로의 회귀(우연히 높게 나온 몫이 "
+                   "다음 쿼터에 빠지는 것)만으로도 내려가는 몫이 있으므로, 내려간 크기를 모두 골키퍼의 효과로 볼 수는 없다.\n"
+                   % (b, a, name, a))
+        rows, down, up = [], 0, 0
+        for r in full:
+            c = next((c for c in r["posthoc"] if (c["measure"], c["a"], c["b"]) == (name, a, b)), None)
+            if c is None:
+                continue
+            down += c["diff"] < 0
+            up += c["diff"] > 0
+            rows.append([r["pid"], pct(c["rate_a"]), pct(c["rate_b"]), diff_cell(c)])
+        out.append(md_table(["참여자", "%d쿼터 %s" % (a, name), "%d쿼터 %s" % (b, name), "%d→%d쿼터" % (a, b)], rows))
+        out.append("내려감 %d명, 올라감 %d명.\n" % (down, up))
 
 
 def _pilot_section(out, pilots, figures):
@@ -785,6 +885,7 @@ def _participant_sections(out, results, group, figures, n, baseline_sessions):
                                           ("직전과 반대로 찬 비율", lambda e: pct(e["alt"]))])
     matrix("표 2-8. 버릇 지표: 직전 판의 결과에 따른 선택", [("골 뒤 같은 쪽", lambda e: pct(e["win_stay"])),
                                                ("선방 뒤 반대쪽", lambda e: pct(e["lose_shift"]))])
+    _save_block_table(out, full)
 
     out.append("## 3. 전제 확인: 1쿼터에 읽히는 버릇이 있었나\n")
     out.append("1쿼터는 골키퍼가 선택과 무관하게 움직였으므로, 여기서의 값이 '배우기 전의 버릇'이다. "
@@ -906,6 +1007,7 @@ def _participant_sections(out, results, group, figures, n, baseline_sessions):
         for i, name in enumerate(COMPARE_EXTRA):
             rows.append([r["pid"] if i == 0 else "", name] + [diff_cell(by[(name, a, b)]) for a, b in pairs])
     out.append(md_table(["참여자", "지표", "1→2쿼터", "1→3쿼터", "3→4쿼터", "1→4쿼터"], rows))
+    _posthoc_tables(out, full)
 
     out.append("## 5. 참여자 전체 (보조)\n")
     if group["n"] >= 2:

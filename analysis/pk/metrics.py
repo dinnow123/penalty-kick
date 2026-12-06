@@ -444,3 +444,87 @@ def family_thresholds(n, alpha=0.05, n_ref=None, seed=NULL_SEED):
     pieces = next((c for c in range(mid, 0, -1) if family_test(n // 2, n // 2, c, n, n_ref, seed)["p"] < alpha), None)
     flagged = max([cum for cum in table["stat_cum"] if (1 + cum) / (table["n_ref"] + 1) < alpha], default=0)
     return {"hits": hits, "pieces": pieces, "lz_median": mid, "rate": flagged / table["n_ref"]}
+
+
+# ---------- 자료를 본 뒤에 만든 보조 지표 (2026-12-06 사용자 요청) ----------
+#
+# 분석 계획(CLAUDE.md)에 처음부터 있던 지표가 아니다. 실제 참여자 5명의 기록을 본 뒤에, 주 지표(N1·N3)가 쿼터 150판을
+# 하나의 표로 세어서 '규칙을 자주 바꾸는 사람'을 놓칠 수 있다는 의문이 생겨 더했다. 그래서 보조 근거로만 쓴다.
+
+SHORT_WINDOWS = (10, 20, 30)          # 기억이 짧은 예측기가 보는 범위(최근 몇 판). 세 가지를 모두 본다.
+
+
+def short_memory_scores(shots, goals, window):
+    """기억이 짧은 예측기의 판별 점수.
+
+    최근 window판의 '넘어감'(앞 판 → 이번 판)만 기억한다. 넘어감마다 앞 판이 골이었는지 선방이었는지와, 이번 판에
+    같은 쪽으로 찼는지 반대쪽으로 찼는지를 적어 둔다. 새 판에서는 직전 판의 결과(골/선방)와 같은 결과 뒤의 넘어감만 보고
+    '같은 쪽'과 '반대쪽' 가운데 더 많았던 쪽으로 찰 것이라고 예측한다.
+    점수: 맞으면 1, 틀리면 0, 둘이 같은 수면 0.5. 첫 판과, 같은 결과 뒤의 넘어감이 기억에 하나도 없는 판은 None(세지 않음).
+    한 번에 한 판씩 앞으로 가며 세므로 판수에 비례하는 시간이 든다.
+    """
+    scores = [None] * len(shots)
+    memory = []                                   # (앞 판의 결과, 바꿨는가)
+    counts = {(o, s): 0 for o in (0, 1) for s in (0, 1)}
+    for i in range(1, len(shots)):
+        ctx = 1 if goals[i - 1] else 0
+        switched = 1 if shots[i] != shots[i - 1] else 0
+        n_switch, n_stay = counts[(ctx, 1)], counts[(ctx, 0)]
+        if n_switch + n_stay:
+            if n_switch == n_stay:
+                scores[i] = 0.5
+            else:
+                scores[i] = 1.0 if (n_switch > n_stay) == bool(switched) else 0.0
+        memory.append((ctx, switched))
+        counts[(ctx, switched)] += 1
+        if len(memory) > window:
+            counts[memory[-window - 1]] -= 1
+    return scores
+
+
+def short_memory_rate(shots, goals, window):
+    """기억이 짧은 예측기의 적중률과 센 판수. 센 판이 없으면 (nan, 0)."""
+    scores = [s for s in short_memory_scores(shots, goals, window) if s is not None]
+    return (sum(scores) / len(scores) if scores else float("nan")), len(scores)
+
+
+_SHORT_REFERENCE = {}
+
+
+def short_memory_reference(n, windows=SHORT_WINDOWS, n_ref=2000, seed=NULL_SEED):
+    """길이 n인 난수 수열 n_ref개(슛도 골도 반반)에서 낸 기억이 짧은 예측기의 적중률 분포. {window: 정렬된 목록}.
+
+    버릇 없이 찼을 때의 기준이다. 같은 길이는 한 번만 계산한다.
+    """
+    key = (n, tuple(windows), n_ref, seed)
+    if key not in _SHORT_REFERENCE:
+        rnd = random.Random(seed * 1000003 + 31 * n + 11)
+        out = {w: [] for w in windows}
+        for _ in range(n_ref):
+            shots = [rnd.getrandbits(1) for _ in range(n)]
+            goals = [rnd.getrandbits(1) for _ in range(n)]
+            for w in windows:
+                value, counted = short_memory_rate(shots, goals, w)
+                if counted:
+                    out[w].append(value)
+        _SHORT_REFERENCE[key] = {w: sorted(v) for w, v in out.items()}
+    return _SHORT_REFERENCE[key]
+
+
+def short_memory_test(shots, goals, windows=SHORT_WINDOWS, n_ref=2000, seed=NULL_SEED):
+    """한 쿼터의 수열을 기억이 짧은 예측기로 읽은 결과. {window: {rate, counted, p, ref_mean, ref_hi}}.
+
+    p는 난수 수열 가운데 적중률이 이만큼 이상 나온 비율(단측). ref_hi는 난수 수열의 95% 범위의 위쪽 끝(위 2.5%).
+    범위를 세 가지 보므로, 표에서는 위쪽 끝을 넘은 것만 표시한다(지표 하나를 5%로 보는 것보다 조금 엄격하다).
+    """
+    ref = short_memory_reference(len(shots), windows, n_ref, seed)
+    out = {}
+    for w in windows:
+        value, counted = short_memory_rate(shots, goals, w)
+        null = ref[w]
+        m = len(null)
+        out[w] = {"rate": value, "counted": counted, "n_ref": m,
+                  "p": (1 + m - bisect_left(null, value - 1e-12)) / (m + 1) if counted and m else float("nan"),
+                  "ref_mean": sum(null) / m if m else float("nan"),
+                  "ref_hi": null[int(0.975 * m) - 1] if m else float("nan")}
+    return out
